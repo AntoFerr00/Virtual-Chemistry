@@ -1,5 +1,5 @@
 // Test di verifica del motore chimico contro valori di riferimento noti.
-import { Solution } from '../js/chem/solution.js';
+import { Solution, settings } from '../js/chem/solution.js';
 import { REAGENT_BY_ID as R } from '../js/chem/species.js';
 import { balance } from '../js/chem/balancer.js';
 import { massOf } from '../js/chem/formula.js';
@@ -14,6 +14,10 @@ function check(label, got, want, tol) {
 }
 function eq(label, got, want) { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'OK ' : 'ERR'} ${label}: ${got}${ok ? '' : ' (atteso ' + want + ')'}`); }
 const sol = (id, c, mL) => { const s = new Solution(); s.addSolution(R[id], c, mL / 1000); return s; };
+
+// ===== Blocco 1: soluzione ideale (γ = 1) — confronto con le formule dei libri di testo =====
+console.log('--- Modello ideale (γ = 1) ---');
+settings.activity = false;
 
 check('pH acqua pura 25°C', (() => { const s = new Solution(); s.addWater(0.1); return s.result.pH; })(), 7.0, 0.01);
 check('pH HCl 0.1 M', sol('HCl', 0.1, 100).result.pH, 1.0, 0.01);
@@ -59,6 +63,27 @@ check('pH NH4Cl 0.1 M', sol('NH4Cl', 0.1, 100).result.pH, 5.13, 0.02);
   check('CaCO3 1 g + HCl: CO2 dopo 60 s (mmol)', s.gasOut.CO2 * 1000, 8.5, 0.5);
   for (let i = 0; i < 20000; i++) s.step(0.1, { stirring: true });
   check('... dopo ~30 min con agitazione', s.gasOut.CO2 * 1000, 10, 0.3); }
+
+// ===== Blocco 2: coefficienti di attività (Davies) — confronto con valori sperimentali =====
+console.log('--- Coefficienti di attività (Davies) vs dati sperimentali ---');
+settings.activity = true;
+check('pH HCl 0,1 M (misurato ≈ 1,10; γ± = 0,796)', sol('HCl', 0.1, 100).result.pH, 1.10, 0.02);
+check('pH HCl 0,01 M (misurato ≈ 2,04)', sol('HCl', 0.01, 100).result.pH, 2.04, 0.02);
+check('pH NaOH 0,1 M (misurato ≈ 12,89)', sol('NaOH', 0.1, 100).result.pH, 12.89, 0.03);
+check('γ(H⁺) a I = 0,1 (Davies 0,78; misurato γ± HCl 0,796)', sol('HCl', 0.1, 100).result.gamma1, 0.79, 0.02);
+check('Forza ionica Na2CO3 0,1 M (≈ 0,3)', sol('Na2CO3', 0.1, 100).result.I, 0.30, 0.01);
+{ const s = sol('CH3COOH', 0.1, 50); s.addSolution(R.CH3COONa, 0.1, 0.05); check('Tampone acetato 0,05/0,05 M (misurato ≈ 4,67)', s.result.pH, 4.67, 0.03); }
+{ const s = new Solution(); s.addWater(0.1); s.addSolid({ formula: 'CaSO4', comps: { Ca: 1, sulfate: 1 }, solid: 'CaSO4' }, 2);
+  check('Solubilità CaSO4 (misurata 0,0154 M; ideale darebbe 0,0070)', (s.comps.Ca - s.solids.CaSO4) / 0.1, 0.0154, 0.0018); }
+{ const s = new Solution(); s.addWater(0.1); s.addSolid({ formula: 'CaSO4', comps: { Ca: 1, sulfate: 1 }, solid: 'CaSO4' }, 2);
+  const a = (s.comps.Ca - s.solids.CaSO4) / 0.1;
+  const t = new Solution(); t.addSolution(R.NaCl, 0.3, 0.1); t.addSolid({ formula: 'CaSO4', comps: { Ca: 1, sulfate: 1 }, solid: 'CaSO4' }, 2);
+  const b = (t.comps.Ca - t.solids.CaSO4) / 0.1;
+  eq('Effetto sale: CaSO4 più solubile in NaCl 0,3 M', b > a * 1.2, true); }
+{ const s = sol('AgNO3', 0.1, 50); s.addSolution(R.NaCl, 0.1, 0.05);
+  const r = s.result; check('Ksp AgCl rispettato sulle attività', s.conc('Ag') * s.conc('Cl') * r.gamma1 ** 2, 1.77e-10, 1e-12); }
+eq('Avviso oltre il campo di validità (HCl 2 M)', sol('HCl', 2, 100).result.outOfRange, true);
+check('pH acqua pura (I ≈ 0)', (() => { const s = new Solution(); s.addWater(0.1); return s.result.pH; })(), 7.0, 0.01);
 
 // Bilanciamento, masse, configurazioni
 const b = balance('C3H8 + O2 -> CO2 + H2O');

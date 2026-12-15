@@ -2,7 +2,7 @@
 import { balance } from '../chem/balancer.js';
 import { parseFormula, molarMass, percentComposition, prettyFormula, hillFormula } from '../chem/formula.js';
 import { BY_SYMBOL } from '../chem/elements.js';
-import { Solution } from '../chem/solution.js';
+import { Solution, settings } from '../chem/solution.js';
 import { REAGENTS } from '../chem/species.js';
 import { h, $, fmt, sci } from './util.js';
 
@@ -187,16 +187,23 @@ function doPH() {
   const r = REAGENTS.find(x => x.id === $('#ph-s', root).value);
   const c = +$('#ph-c', root).value, T = +$('#ph-t', root).value;
   if (!(c > 0)) return;
-  const s = new Solution();
-  s.addSolution(r, c, 1);
-  s.T = T; s.dirty = true; s.equilibrate(true);
+  const run = act => {
+    const keep = settings.activity; settings.activity = act;
+    const s = new Solution(); s.addSolution(r, c, 1);
+    s.T = T; s.dirty = true; s.lastI = 0; s.equilibrate(true);
+    settings.activity = keep; return s;
+  };
+  const s = run(true), sid = run(false);
   const sum = s.summary();
+  const Ii = s.result.I;
   $('#ph-out', root).innerHTML = `<div class="eq-result">pH = <b>${fmt(sum.pH, 3)}</b> &nbsp; <span class="muted small">pOH = ${fmt(s.result.pKw - sum.pH, 3)} · pK<sub>w</sub>(${fmt(T, 0)} °C) = ${fmt(s.result.pKw, 3)}</span></div>
-    <table class="data"><tr><th>Specie</th><th style="text-align:right">mol/L</th></tr>
-    <tr><td>H⁺</td><td class="num">${sci(sum.h)}</td></tr><tr><td>OH⁻</td><td class="num">${sci(sum.oh)}</td></tr>
-    ${sum.species.map(x => `<tr><td>${x.name}</td><td class="num">${sci(x.c)}</td></tr>`).join('')}</table>
+    <div class="small">Soluzione ideale (γ = 1, come nei libri di testo): pH = <b>${fmt(sid.result.pH, 3)}</b> &nbsp;·&nbsp; differenza ${fmt(sum.pH - sid.result.pH, 3)}</div>
+    <div class="small">Forza ionica I = ${fmt(Ii, 4)} mol/L · γ(±1) = ${fmt(s.result.gamma1, 3)} · γ(±2) = ${fmt(s.result.gamma2, 3)}${s.result.outOfRange ? ' · <span style="color:#f0b429">⚠ I &gt; 0,5: Davies solo indicativa</span>' : ''}</div>
+    <table class="data"><tr><th>Specie</th><th style="text-align:right">mol/L</th><th style="text-align:right">γ</th></tr>
+    <tr><td>H⁺</td><td class="num">${sci(sum.h)}</td><td class="num">${fmt(s.result.gamma1, 3)}</td></tr><tr><td>OH⁻</td><td class="num">${sci(sum.oh)}</td><td class="num">${fmt(s.result.gamma1, 3)}</td></tr>
+    ${sum.species.map(x => `<tr><td>${x.name}</td><td class="num">${sci(x.c)}</td><td class="num">${fmt(x.gamma, 3)}</td></tr>`).join('')}</table>
     ${sum.solids.length ? `<div class="small">Precipita: ${sum.solids.map(x => prettyFormula(x.formula)).join(', ')}</div>` : ''}
-    <div class="hint" style="margin-top:6px">Calcolo senza approssimazioni (nessuna "x trascurabile"): si risolve numericamente il bilancio di carica con tutte le costanti di equilibrio.</div>`;
+    <div class="hint" style="margin-top:6px">Calcolo senza approssimazioni (nessuna "x trascurabile"): si risolve numericamente il bilancio di carica con tutte le costanti di equilibrio, scritte sulle attività (a = γ·c, equazione di Davies). Il pH "reale" è quello che misurerebbe un pH-metro; quello ideale è quello degli esercizi.</div>`;
 }
 
 // ---------- Gas ideali ----------

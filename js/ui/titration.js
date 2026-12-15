@@ -7,7 +7,7 @@ import { h, $, toast, fmt, rgb, gauss } from './util.js';
 // Analiti: componente titolabile, numero di equivalenti osservabili e titolante adatto
 const ANALYTES = [
   { id: 'HCl', label: 'HCl (acido forte)', titrant: 'NaOH', eq: [1], note: 'Acido forte con base forte: salto di pH ampio, pH all\'equivalenza = 7.' },
-  { id: 'CH3COOH', label: 'CH₃COOH (acido debole)', titrant: 'NaOH', eq: [1], note: 'Acido debole: zona tampone, a metà titolazione pH = pKa = 4,76; all\'equivalenza pH > 7 (idrolisi di CH₃COO⁻).' },
+  { id: 'CH3COOH', label: 'CH₃COOH (acido debole)', titrant: 'NaOH', eq: [1], note: 'Acido debole: zona tampone, a metà titolazione pH ≈ pKa = 4,76 (un po\' meno per la forza ionica); all\'equivalenza pH > 7 (idrolisi di CH₃COO⁻).' },
   { id: 'H3PO4', label: 'H₃PO₄ (acido triprotico)', titrant: 'NaOH', eq: [1, 2], note: 'Due salti visibili (pKa 2,15 e 7,20). Il terzo protone (pKa 12,35) non dà un salto apprezzabile in acqua.' },
   { id: 'citric', label: 'Acido citrico (triprotico)', titrant: 'NaOH', eq: [3], note: 'I tre pKa (3,13 – 4,76 – 6,40) sono troppo vicini: si osserva un solo salto, dopo 3 equivalenti di NaOH.' },
   { id: 'NH3', label: 'NH₃ (base debole)', titrant: 'HCl', eq: [1], note: 'Base debole con acido forte: all\'equivalenza pH < 7 (NH₄⁺ è un acido debole). Usa il rosso metile.' },

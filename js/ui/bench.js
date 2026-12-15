@@ -1,5 +1,5 @@
 // Banco di lavoro: becher su piastra riscaldante/agitatore, reagenti, strumenti di misura e diario.
-import { Solution, AMBIENT_T } from '../chem/solution.js';
+import { Solution, AMBIENT_T, settings } from '../chem/solution.js';
 import { REAGENTS, METALS, SOLIDS, COMPONENTS, INDICATORS } from '../chem/species.js';
 import { massOf, prettyFormula } from '../chem/formula.js';
 import { h, $, toast, fmt, sci, rgb, gauss, timeStr } from './util.js';
@@ -76,6 +76,10 @@ function render() {
     h('div', { class: 'row', style: { justifyContent: 'space-between' } },
       h('h3', { style: { margin: 0, flex: 'none' } }, 'Composizione (vista del chimico)'),
       h('button', { class: 'btn small', style: { flex: 'none' }, onclick: e => { state.showAnalysis = !state.showAnalysis; e.target.textContent = state.showAnalysis ? 'Nascondi' : 'Mostra'; updateAnalysis(); } }, 'Nascondi')),
+    h('label', { class: 'field', style: { marginTop: '8px' } }, 'Modello delle soluzioni',
+      h('select', { id: 'act-model', onchange: e => { settings.activity = e.target.value === 'davies'; sol.dirty = true; sol.lastI = 0; sol.equilibrate(true); updateAnalysis(); } },
+        h('option', { value: 'davies' }, 'Reale: coefficienti di attività (Davies)'),
+        h('option', { value: 'ideal' }, 'Ideale: attività = concentrazione'))),
     h('div', { id: 'analysis', class: 'small', style: { marginTop: '8px' } }));
   right.append(exp, log, analysis);
 
@@ -325,10 +329,16 @@ function updateAnalysis() {
   const s = sol.summary();
   if (sol.V <= 0 && !s.metals.length && !s.solids.length) { box.innerHTML = '<span class="muted">Becher vuoto.</span>'; return; }
   let html = '';
-  if (s.pH != null) html += `<div>pH calcolato: <b>${fmt(s.pH, 3)}</b> &nbsp; [H⁺] = ${sci(s.h)} M &nbsp; [OH⁻] = ${sci(s.oh)} M</div>`;
+  if (s.pH != null) {
+    html += `<div>pH calcolato: <b>${fmt(s.pH, 3)}</b> &nbsp; [H⁺] = ${sci(s.h)} M &nbsp; [OH⁻] = ${sci(s.oh)} M</div>`;
+    if (s.activity) {
+      html += `<div>Forza ionica I = <b>${fmt(s.I, 4)}</b> mol/L &nbsp; γ(z=±1) = ${fmt(s.gamma1, 3)} &nbsp; a(H⁺) = ${sci(s.h * s.gamma1)}</div>`;
+      if (s.outOfRange) html += `<div class="warn" style="color:var(--warn,#f0b429)">⚠ I &gt; 0,5 mol/L: l'equazione di Davies è fuori dal suo campo di validità, i valori sono solo indicativi (servirebbe il modello di Pitzer).</div>`;
+    }
+  }
   if (s.species.length) {
-    html += '<table class="data" style="margin-top:6px"><tr><th>Specie in soluzione</th><th style="text-align:right">mol/L</th></tr>';
-    for (const sp of s.species.slice(0, 14)) html += `<tr><td>${sp.name}</td><td class="num">${sci(sp.c)}</td></tr>`;
+    html += `<table class="data" style="margin-top:6px"><tr><th>Specie in soluzione</th><th style="text-align:right">mol/L</th>${s.activity ? '<th style="text-align:right">γ</th>' : ''}</tr>`;
+    for (const sp of s.species.slice(0, 14)) html += `<tr><td>${sp.name}</td><td class="num">${sci(sp.c)}</td>${s.activity ? `<td class="num">${fmt(sp.gamma, 3)}</td>` : ''}</tr>`;
     html += '</table>';
   }
   if (s.solids.length) {
@@ -341,7 +351,9 @@ function updateAnalysis() {
   }
   const g = sol.gasOut;
   if (g.H2 > 1e-7 || g.CO2 > 1e-7) html += `<div style="margin-top:6px"><b>Gas liberati</b>: ${g.H2 > 1e-7 ? `H₂ ${fmt(g.H2 * 1000, 2)} mmol (≈ ${fmt(g.H2 * 24465, 1)} mL a 25 °C, 1 atm) ` : ''}${g.CO2 > 1e-7 ? `CO₂ ${fmt(g.CO2 * 1000, 2)} mmol` : ''}</div>`;
-  html += `<div class="hint" style="margin-top:8px">Modello: equilibri esatti (bilancio di carica, K<sub>a</sub>, K<sub>w</sub>(T), K<sub>sp</sub>) in soluzione ideale (attività = concentrazioni).</div>`;
+  html += s.activity
+    ? `<div class="hint" style="margin-top:8px">Modello: equilibri esatti (bilancio di carica, K<sub>a</sub>, K<sub>w</sub>(T), K<sub>sp</sub>) scritti sulle attività a = γ·c. γ dall'equazione di Davies: log γ = −A z² (√I/(1+√I) − 0,3·I). Il pH è −log a(H⁺), ciò che misura un pH-metro.</div>`
+    : `<div class="hint" style="margin-top:8px">Modello: equilibri esatti (bilancio di carica, K<sub>a</sub>, K<sub>w</sub>(T), K<sub>sp</sub>) in soluzione ideale (attività = concentrazioni), come negli esercizi dei libri di testo.</div>`;
   box.innerHTML = html;
 }
 

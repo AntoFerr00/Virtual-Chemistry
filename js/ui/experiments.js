@@ -84,7 +84,7 @@ export const EXPERIMENTS = [
     title: 'Soluzione tampone',
     goal: 'Verificare che un tampone resiste alle variazioni di pH.',
     steps: [
-      'Versa 50 mL di CH₃COOH 0,1 M e 50 mL di CH₃COONa 0,1 M: pH ≈ 4,76 = pKa.',
+      'Versa 50 mL di CH₃COOH 0,1 M e 50 mL di CH₃COONa 0,1 M: pH ≈ 4,67, poco sotto pKa = 4,76 (con il modello ideale esce proprio 4,76: la differenza è l\'effetto della forza ionica sull\'attività di CH₃COO⁻).',
       'Aggiungi 1 mL di HCl 1 M: il pH cambia di pochi centesimi.',
       'Confronta: in 100 mL di acqua distillata, 1 mL di HCl 1 M porta il pH a 2.',
     ],

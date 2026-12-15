@@ -8,8 +8,12 @@
 //  • I solidi poco solubili precipitano/si sciolgono finché il prodotto ionico Q = Ksp.
 //  • Il calore si calcola come differenza di entalpia tra lo stato prima e dopo il mescolamento.
 //  • Metalli (redox) e svolgimento di gas sono processi cinetici, simulati nel tempo.
-// Approssimazioni dichiarate: soluzioni ideali (coefficienti di attività = 1), volumi additivi,
-// densità ≈ 1 g/mL, capacità termica dell'acqua, Ksp indipendenti dalla temperatura.
+//  • Le costanti di equilibrio valgono per le ATTIVITÀ: a = γ·c, con γ dall'equazione di Davies
+//        log γ = −A z² (√I/(1+√I) − 0,3 I)      (I = forza ionica, A ≈ 0,509 a 25 °C)
+//    e il pH è −log a(H⁺), cioè ciò che misura un pH-metro. La forza ionica si trova per iterazione.
+// Approssimazioni dichiarate: Davies è affidabile fino a I ≈ 0,5 mol/L (oltre è solo indicativa),
+// γ = 1 per le specie neutre, volumi additivi, densità ≈ 1 g/mL, capacità termica dell'acqua,
+// Ksp indipendenti dalla temperatura.
 import { COMPONENTS, SOLIDS, METALS, INDICATORS, ION_TO_METAL, universalAbsorbance } from './species.js';
 import { massOf } from './formula.js';
 
@@ -21,6 +25,9 @@ const GLASS_HEAT_CAPACITY = 80; // J/K, becher in vetro
 const EPS = 1e-15;
 
 export const AMBIENT_T = 25;
+// activity: true = coefficienti di attività di Davies; false = soluzione ideale (γ = 1)
+export const settings = { activity: true };
+export const DAVIES_MAX_I = 0.5;
 
 export function pKw(Tc) {
   const T = Tc + 273.15;
@@ -40,7 +47,61 @@ function makeContext(Tc) {
     });
     cum[id] = lk; cumH[id] = hk;
   }
-  return { Tc, logKw: -pKw(Tc), cum, cumH };
+  return { Tc, logKw: -pKw(Tc), cum, cumH, lgH: 0, lgOH: 0, I: 0, lg: z => 0 };
+}
+
+// Costante A dell'equazione di Debye–Hückel/Davies in funzione della temperatura (°C)
+export function daviesA(Tc) { return 0.4883 + 8.074e-4 * Tc; }
+
+export function logGamma(z, I, Tc) {
+  if (!z || !(I > 0)) return 0;
+  const Ic = Math.min(I, 1); // oltre I = 1 l'equazione non ha più senso fisico
+  const sq = Math.sqrt(Ic);
+  return -daviesA(Tc) * z * z * (sq / (1 + sq) - 0.3 * Ic);
+}
+
+// Contesto "condizionale": costanti cumulative espresse in concentrazioni per una data forza ionica,
+// in modo che le frazioni α restino frazioni di concentrazione con log a(H⁺) come variabile.
+function activityContext(base, I) {
+  if (!(I > 0)) return base;
+  const Tc = base.Tc;
+  const lgt = new Float64Array(9);
+  for (let z = -4; z <= 4; z++) lgt[z + 4] = logGamma(z, I, Tc);
+  const lg = z => lgt[z + 4];
+  const cum = {};
+  for (const [id, c] of Object.entries(COMPONENTS)) {
+    const lk = base.cum[id];
+    if (lk.length === 1) { cum[id] = lk; continue; }
+    const g0 = lg(c.z0);
+    cum[id] = lk.map((v, i) => v + g0 - lg(c.z0 - i));
+  }
+  return { ...base, cum, lg, lgH: lg(1), lgOH: lg(-1), I };
+}
+
+function ionicStrength(diss, V, logh, ctx) {
+  let I = Math.pow(10, logh - ctx.lgH) + Math.pow(10, ctx.logKw - logh - ctx.lgOH);
+  for (const [id, n] of Object.entries(diss)) {
+    if (!(n > EPS)) continue;
+    const c = COMPONENTS[id];
+    const a = alphas(id, logh, ctx);
+    for (let i = 0; i < a.length; i++) { const z = c.z0 - i; I += n / V * a[i] * z * z; }
+  }
+  return I / 2;
+}
+
+// Speciazione senza solidi, con iterazione sulla forza ionica
+export function speciate(diss, V, Tc) {
+  const base = ctxFor(Tc);
+  let ctx = base, logh = solveLogH(diss, V, base), I = 0;
+  if (!settings.activity) return { logh, ctx, I };
+  for (let it = 0; it < 30; it++) {
+    const In = ionicStrength(diss, V, logh, ctx);
+    if (Math.abs(In - I) < 1e-7 + 1e-5 * In) { I = In; break; }
+    I = In;
+    ctx = activityContext(base, I);
+    logh = solveLogH(diss, V, ctx);
+  }
+  return { logh, ctx, I };
 }
 
 const ctxCache = new Map();
@@ -72,7 +133,7 @@ function avgCharge(id, logh, ctx) {
   return q;
 }
 
-// Risolve il bilancio di carica: restituisce log10[H⁺]
+// Risolve il bilancio di carica (in concentrazioni): restituisce log10 a(H⁺)
 const BUF = new Float64Array(16);
 export function solveLogH(diss, V, ctx) {
   const list = [];
@@ -84,10 +145,10 @@ export function solveLogH(diss, V, ctx) {
     if (lk.length === 1) strong += n / V * COMPONENTS[k].z0;
     else list.push(n / V, lk, COMPONENTS[k].z0);
   }
-  const logKw = ctx.logKw;
+  const logKw = ctx.logKw, lgH = ctx.lgH, lgOH = ctx.lgOH;
   const f = pH => {
     const logh = -pH;
-    let s = Math.pow(10, logh) - Math.pow(10, logKw - logh) + strong;
+    let s = Math.pow(10, logh - lgH) - Math.pow(10, logKw - logh - lgOH) + strong;
     for (let j = 0; j < list.length; j += 3) {
       const c = list[j], lk = list[j + 1], z0 = list[j + 2];
       const n = lk.length;
@@ -134,7 +195,7 @@ export class Solution {
     s.comps = { ...this.comps }; s.solids = { ...this.solids }; s.settled = { ...this.settled };
     s.metals = { ...this.metals }; s.indicators = { ...this.indicators };
     s.gasOut = { ...this.gasOut };
-    s.result = this.result; s.dirty = this.dirty;
+    s.result = this.result; s.dirty = this.dirty; s.lastI = this.lastI;
     return s;
   }
 
@@ -251,7 +312,10 @@ export class Solution {
   equilibrate(force = false) {
     if (!force && !this.dirty && this.result && Math.abs(this.T - this.lastEqT) < 0.05) return this.result;
     if (this.V < 1e-7) { this.result = null; this.dirty = false; return null; }
-    const ctx = ctxFor(this.T);
+    const base = ctxFor(this.T);
+    // forza ionica: si parte dal valore precedente (convergenza rapida) e si itera
+    let I = settings.activity ? (this.lastI || 0) : 0;
+    let ctx = I > 0 ? activityContext(base, I) : base;
     const V = this.V;
     const cand = Object.keys(SOLIDS).filter(sid => SOLIDS[sid].ions.every(([c]) => c === 'OH' || (this.comps[c] || 0) > EPS));
     for (const sid of Object.keys(this.solids)) if (!cand.includes(sid)) { delete this.solids[sid]; delete this.settled[sid]; }
@@ -266,7 +330,8 @@ export class Solution {
         else {
           const conc = d[c] / V;
           if (conc <= 0) return -Infinity;
-          lc = Math.log10(conc) + Math.log10(alphas(c, logh, ctx)[lvl]);
+          // attività dello ione = concentrazione · γ(z)
+          lc = Math.log10(conc) + Math.log10(alphas(c, logh, ctx)[lvl]) + ctx.lg(COMPONENTS[c].z0 - lvl);
         }
         s += nu * lc;
       }
@@ -274,6 +339,7 @@ export class Solution {
     };
     const g = (sid) => { const d = this.dissolved(p); const lh = solveLogH(d, V, ctx); return logQ(sid, d, lh) - Math.log10(SOLIDS[sid].ksp); };
 
+    for (let iterI = 0; iterI < 25; iterI++) {
     if (cand.length) {
       for (let outer = 0; outer < 30; outer++) {
         let change = 0;
@@ -307,6 +373,13 @@ export class Solution {
         if (change < 1e-8) break;
       }
     }
+    if (!settings.activity) break;
+    const dI = this.dissolved(p);
+    const In = ionicStrength(dI, V, solveLogH(dI, V, ctx), ctx);
+    if (Math.abs(In - I) < 1e-7 + 1e-5 * In) { I = In; break; }
+    I = In;
+    ctx = activityContext(base, I);
+    }
     for (const sid of cand) {
       if (p[sid] > 1e-14) {
         const prev = this.solids[sid] || 0;
@@ -323,10 +396,16 @@ export class Solution {
     for (const [id, n] of Object.entries(d)) {
       if (n <= EPS) continue;
       const a = alphas(id, logh, ctx);
-      COMPONENTS[id].sp.forEach((name, i) => species.push({ comp: id, level: i, name, c: n / V * a[i] }));
+      COMPONENTS[id].sp.forEach((name, i) => { const z = COMPONENTS[id].z0 - i; species.push({ comp: id, level: i, name, z, c: n / V * a[i], gamma: Math.pow(10, ctx.lg(z)) }); });
     }
-    const h = Math.pow(10, logh), oh = Math.pow(10, ctx.logKw - logh);
-    this.result = { pH: -logh, logh, h, oh, pKw: -ctx.logKw, species, diss: d, ctx, T: this.T };
+    // h, oh = concentrazioni; il pH è definito sull'attività: pH = −log a(H⁺)
+    const h = Math.pow(10, logh - ctx.lgH), oh = Math.pow(10, ctx.logKw - logh - ctx.lgOH);
+    this.lastI = I;
+    this.result = {
+      pH: -logh, logh, h, oh, pKw: -ctx.logKw, species, diss: d, ctx, T: this.T,
+      I, gamma1: Math.pow(10, ctx.lgH), gamma2: Math.pow(10, ctx.lg(2)), gamma3: Math.pow(10, ctx.lg(3)),
+      activity: settings.activity, outOfRange: settings.activity && I > DAVIES_MAX_I,
+    };
     this.lastEqT = this.T;
     this.dirty = false;
     return this.result;
@@ -560,6 +639,7 @@ export class Solution {
       pH: r ? r.pH : null,
       species: r ? r.species.filter(s => s.c > 1e-9).sort((a, b) => b.c - a.c) : [],
       h: r ? r.h : 0, oh: r ? r.oh : 0,
+      I: r ? r.I : 0, gamma1: r ? r.gamma1 : 1, activity: r ? r.activity : settings.activity, outOfRange: r ? r.outOfRange : false,
       solids: Object.entries(this.solids).map(([sid, n]) => ({ sid, n, mass: this.solidMass(sid), ...SOLIDS[sid] })),
       metals: Object.entries(this.metals).map(([mid, n]) => ({ mid, n, mass: n * massOf(METALS[mid].symbol), ...METALS[mid] })),
     };
@@ -595,5 +675,5 @@ export { round };
 // pH di una miscela data dalle quantità totali dei componenti (senza precipitati): usato per le curve teoriche
 export function pHof(comps, VL, Tc = AMBIENT_T) {
   if (!(VL > 0)) return null;
-  return -solveLogH(comps, VL, ctxFor(Tc));
+  return -speciate(comps, VL, Tc).logh;
 }
