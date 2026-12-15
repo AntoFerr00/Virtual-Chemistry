@@ -1,5 +1,5 @@
 // Test di verifica del motore chimico contro valori di riferimento noti.
-import { Solution, settings } from '../js/chem/solution.js';
+import { Solution, settings, nitricEquation, sulfuricEquation, complexEquation } from '../js/chem/solution.js';
 import { REAGENT_BY_ID as R } from '../js/chem/species.js';
 import { balance } from '../js/chem/balancer.js';
 import { massOf } from '../js/chem/formula.js';
@@ -41,7 +41,8 @@ check('pH NH4Cl 0.1 M', sol('NH4Cl', 0.1, 100).result.pH, 5.13, 0.02);
 { const s = new Solution(); s.addWater(1); s.addSolid(R.CaCO3_s, 1.0);
   console.log('   CaCO3 in acqua (pH, solubilità mol/L):', s.result.pH.toFixed(2), (s.comps.Ca - (s.solids.CaCO3||0)).toExponential(2)); }
 { const s = sol('CuSO4', 0.1, 50); s.addSolution(R.NaOH, 0.1, 0.05);
-  check('Cu(OH)2 precipitato (mol)', s.solids.CuOH2 || 0, 0.0025, 2e-5); }
+  // ~2% degli OH⁻ resta in soluzione come CuOH⁺ e Cu₂(OH)₂²⁺
+  check('Cu(OH)2 precipitato (mol)', s.solids.CuOH2 || 0, 0.00245, 3e-5); }
 { const s = sol('PbNO32', 0.1, 10); s.addSolution(R.KI, 0.1, 0.02); check('PbI2 (mol, sottratta la solubilità)', s.solids.PbI2 || 0, 0.001 - Math.cbrt(9.8e-9 / 4) * 0.03, 3e-6); }
 { const s = sol('FeCl3', 0.1, 50); check('FeCl3 0.1 M limpido', s.solids.FeOH3 || 0, 0, 1e-9); console.log('   pH FeCl3 0.1 M:', s.result.pH.toFixed(2)); }
 
@@ -84,6 +85,89 @@ check('Forza ionica Na2CO3 0,1 M (≈ 0,3)', sol('Na2CO3', 0.1, 100).result.I, 0
   const r = s.result; check('Ksp AgCl rispettato sulle attività', s.conc('Ag') * s.conc('Cl') * r.gamma1 ** 2, 1.77e-10, 1e-12); }
 eq('Avviso oltre il campo di validità (HCl 2 M)', sol('HCl', 2, 100).result.outOfRange, true);
 check('pH acqua pura (I ≈ 0)', (() => { const s = new Solution(); s.addWater(0.1); return s.result.pH; })(), 7.0, 0.01);
+
+// ===== Blocco 3: complessi =====
+console.log('--- Complessi ---');
+settings.activity = false; // costanti esatte nel modello ideale
+{ const s = sol('AgNO3', 0.01, 100); s.addSolution(R.NH3, 1, 0.01);
+  const L = s.conc('ammonium', 1), ag = s.conc('Ag'), c2 = s.result.cx.find(x => x.id === 'AgNH32').c;
+  // la temperatura è di poco diversa da 25 °C (il complesso si forma sviluppando calore): van 't Hoff
+  check('β₂ [Ag(NH₃)₂]⁺ rispettata (log)', Math.log10(c2 / (ag * L * L)), 7.22 + 56.9 / (8.314462618e-3 * Math.LN10) * (1 / (s.T + 273.15) - 1 / 298.15), 0.001);
+  const tot = ag + s.result.cx.reduce((a, x) => a + x.c, 0);
+  check('Bilancio di massa dell\'argento', tot, 0.001 / 0.11, 1e-9); }
+{ const s = sol('HNO3', 0.1, 100); s.addSolution(R.FeCl3, 0.01, 0.005); s.addSolution(R.KSCN, 0.01, 0.005);
+  const c = s.result.cx.find(x => x.id === 'FeSCN').c;
+  check('β₁ [Fe(SCN)]²⁺ rispettata (log)', Math.log10(c / (s.conc('Fe3') * s.conc('SCN'))), 3.03 + 6 / (8.314462618e-3 * Math.LN10) * (1 / (s.T + 273.15) - 1 / 298.15), 0.001); }
+{ // il Ksp vale sugli ioni liberi anche quando una parte del metallo è complessata
+  const s = sol('AgNO3', 0.5, 100); s.addSolution(R.NaCl, 0.5, 0.1); s.addSolution(R.NH3, 6, 0.04);
+  eq('AgCl in NH₃: si scioglie in parte', s.solids.AgCl > 0 && s.solids.AgCl < 0.05, true);
+  check('Ksp di AgCl sugli ioni liberi', s.conc('Ag') * s.conc('Cl') / 1.77e-10, 1, 0.002); }
+settings.activity = true;
+{ // Solubilità di AgCl in NH₃ 1 M: ≈ 0,05 mol/L (valore dei manuali)
+  const s = sol('AgNO3', 0.5, 100); s.addSolution(R.NaCl, 0.5, 0.1); s.addSolution(R.NH3, 6, 0.04); s.addWater(0.06);
+  check('AgCl in NH₃ ≈ 0,8 M: solubilità (mol/L)', s.conc('Cl'), 0.045, 0.01); }
+{ const a = sol('AgNO3', 0.1, 10), b = sol('AgNO3', 0.1, 10), c = sol('AgNO3', 0.1, 10);
+  a.addSolution(R.NaCl, 0.1, 0.01); b.addSolution(R.KBr, 0.1, 0.01); c.addSolution(R.KI, 0.1, 0.01);
+  for (const x of [a, b, c]) x.addSolution(R.NH3, 2, 0.02);
+  eq('AgCl si scioglie in NH₃ 2 M', !a.solids.AgCl, true);
+  eq('AgBr si scioglie solo in parte', b.solids.AgBr > 0.3e-3 && b.solids.AgBr < 0.99e-3, true);
+  eq('AgI resta insolubile', c.solids.AgI > 0.99e-3, true);
+  b.addSolution(R.Na2S2O3, 0.5, 0.01);
+  eq('AgBr si scioglie nel tiosolfato (fissaggio)', !b.solids.AgBr, true); }
+{ const s = sol('CuSO4', 0.1, 25); s.addSolution(R.NH3, 2, 0.002);
+  eq('Poca NH₃ su Cu²⁺: precipita Cu(OH)₂', s.solids.CuOH2 > 1e-4, true);
+  s.addSolution(R.NH3, 2, 0.03);
+  const cu = s.result.cx.find(x => x.id === 'CuNH34').c * s.V;
+  eq('NH₃ in eccesso: Cu(OH)₂ si scioglie', !s.solids.CuOH2, true);
+  check('Frazione di Cu come [Cu(NH₃)₄]²⁺', cu / 2.5e-3, 0.97, 0.03);
+  const [r, g, b] = s.appearance().color; eq('Colore blu intenso', b > 150 && r < 60 && g < 110, true); }
+{ const z = sol('ZnSO4', 0.1, 10), m = sol('MgSO4', 0.1, 10), al = sol('AlCl3', 0.1, 10);
+  for (const x of [z, m, al]) x.addSolution(R.NaOH, 1, 0.002);
+  eq('Zn(OH)₂ precipita con poca NaOH', z.solids.ZnOH2 > 0.9e-3, true);
+  for (const x of [z, m, al]) x.addSolution(R.NaOH, 2, 0.01);
+  eq('Zn(OH)₂ anfotero: si scioglie in NaOH in eccesso', !z.solids.ZnOH2, true);
+  eq('Al(OH)₃ anfotero: si scioglie in NaOH in eccesso', !al.solids.AlOH3, true);
+  eq('Mg(OH)₂ non è anfotero', m.solids.MgOH2 > 0.99e-3, true); }
+{ const s = sol('CuSO4', 0.1, 50); const T0 = s.T; s.addSolution(R.NH3, 6, 0.01);
+  eq('Formazione di [Cu(NH₃)₄]²⁺ esotermica', s.T > T0 + 0.5, true); }
+{ const s = sol('CuSO4', 0.5, 50); eq('CuSO₄ 0,5 M resta limpido (dimero Cu₂(OH)₂²⁺)', !s.solids.CuOH2, true);
+  eq('CuSO₄ 0,5 M: pH acido (≈ 4)', s.result.pH > 3.6 && s.result.pH < 4.4, true); }
+
+// ===== Blocco 4: acidi ossidanti =====
+console.log('--- Acidi ossidanti ---');
+const react = (acid, c, mL, metal, g, secs, heat = 0) => {
+  const s = sol(acid, c, mL); s.addMetal(metal, g);
+  for (let t = 0; t < secs; t += 0.5) s.step(0.5, { heaterW: heat, stirring: true });
+  return s;
+};
+{ const s = react('HCl', 6, 50, 'Cu', 0.5, 300); check('Cu non reagisce con HCl', s.metals.Cu, 0.5 / 63.546, 1e-9); }
+{ const s = react('HNO3', 1, 50, 'Cu', 0.5, 300); eq('Cu quasi inerte in HNO₃ 1 M (5 min)', s.metals.Cu > 0.95 * 0.5 / 63.546, true); }
+{ const s = react('HNO3', 2, 100, 'Cu', 0.2, 20000); const nCu = 0.2 / 63.546;
+  check('Cu + HNO₃ 2 M: NO/Cu = 2/3 (3Cu + 8H⁺ + 2NO₃⁻)', s.gasOut.NO / (nCu - (s.metals.Cu || 0)), 2 / 3, 0.02);
+  check('Cu²⁺ in soluzione = Cu consumato', s.comps.Cu, nCu - (s.metals.Cu || 0), 1e-9); }
+{ const s = react('HNO3', 15, 50, 'Cu', 0.5, 120); const nCu = 0.5 / 63.546;
+  eq('Cu + HNO₃ 15 M: si scioglie in 2 min', !s.metals.Cu, true);
+  check('Cu + HNO₃ 15 M: soprattutto NO₂ (NO₂/Cu ≈ 2)', s.gasOut.NO2 / nCu, 1.85, 0.1); }
+{ const s = react('HNO3', 6, 50, 'Ag', 0.5, 600); eq('Ag si scioglie in HNO₃ 6 M', (s.metals.Ag || 0) < 0.1 * 0.5 / 107.87, true); }
+{ const s = react('HNO3', 15, 50, 'Fe', 0.5, 120); check('Fe si passiva in HNO₃ 15 M', s.metals.Fe, 0.5 / 55.845, 1e-9); }
+{ const s = react('H2SO4', 18, 30, 'Cu', 0.5, 300); eq('Cu in H₂SO₄ concentrato freddo: non reagisce', s.metals.Cu > 0.98 * 0.5 / 63.546, true); }
+{ const s = react('H2SO4', 18, 30, 'Cu', 0.5, 600, 400); eq('Cu in H₂SO₄ concentrato caldo: SO₂', s.gasOut.SO2 > 0.9 * 0.5 / 63.546, true); }
+{ const s = react('H2SO4', 1, 50, 'Cu', 0.5, 300); check('Cu non reagisce con H₂SO₄ diluito', s.metals.Cu, 0.5 / 63.546, 1e-9); }
+{ const a = new Solution(); a.addWater(0.1); const qa = a.addSolution(R.H2SO4, 18, 0.01).q;
+  const b = sol('H2SO4', 18, 10); const qb = b.addWater(0.1).q;
+  check('Diluizione H₂SO₄ 18 M (10 mL in 100 mL): ΔT ≈ 22 °C', a.T - 25, 22, 3);
+  check('Il calore non dipende dall\'ordine di mescolamento', qa / qb, 1, 0.01);
+  eq('Acqua sull\'acido concentrato: avviso di pericolo', b.events.some(e => e.type === 'warn'), true);
+  const e = sol('H2SO4', 18, 10); eq('Acido in becher vuoto: nessun riscaldamento', Math.abs(e.T - 25) < 0.01, true); }
+// Le equazioni generate devono essere bilanciate: confronto con il bilanciatore
+const toAscii = t => t.replace(/\((s|aq|g|l)\)/g, '').replace(/β.*$/, '').replace(/[₀-₉]/g, c => '0123456789'['₀₁₂₃₄₅₆₇₈₉'.indexOf(c)])
+  .replace(/([⁰¹²³⁴⁵⁶⁷⁸⁹]*)([⁺⁻])/g, (m, d, sg) => '^' + d.replace(/./g, c => '0123456789'['⁰¹²³⁴⁵⁶⁷⁸⁹'.indexOf(c)]) + (sg === '⁺' ? '+' : '-')).replace(/[⇌→]/, '->').replace(/[\[\]]/g, '');
+const coeffs = t => toAscii(t).split('->').flatMap(side => side.split(' + ').map(x => +(x.trim().match(/^(\d*)/)[1] || 1)));
+for (const [label, e] of [['3Cu + 8H⁺ + 2NO₃⁻ → 3Cu²⁺ + 2NO + 4H₂O', nitricEquation('Cu', 'NO')], ['Ag + HNO₃ → NO', nitricEquation('Ag', 'NO')],
+  ['Cu + HNO₃ conc → NO₂', nitricEquation('Cu', 'NO2')], ['Cu + H₂SO₄ conc → SO₂', sulfuricEquation('Cu')], ['Zn + H₂SO₄ conc → SO₂', sulfuricEquation('Zn')], ['Cu²⁺ + 4NH₃', complexEquation('CuNH34')]]) {
+  const b = balance(toAscii(e).replace(/(^|\s)\d+/g, '$1'));
+  eq(`Equazione bilanciata: ${label}`, [...b.reactants, ...b.products].map(x => x.coeff).join(','), coeffs(e).join(','));
+}
 
 // Bilanciamento, masse, configurazioni
 const b = balance('C3H8 + O2 -> CO2 + H2O');

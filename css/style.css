@@ -92,6 +92,10 @@ label.field { display: flex; flex-direction: column; gap: 4px; font-size: .85rem
 .log .entry.cold { border-color: #64b5f6; }
 .log .entry.redox { border-color: #ce93d8; }
 .log .entry.add { border-color: #4a6378; }
+.log .entry.complex { border-color: #5c6bc0; }
+.log .entry.dissolve { border-color: #80cbc4; }
+.log .entry.warn { border-color: #ff7043; background: #2a1a14; }
+.log .entry.info { border-color: #66bb6a; }
 .log .eq { font-family: var(--mono); color: #ffe082; margin-top: 3px; }
 
 table.data { width: 100%; border-collapse: collapse; font-size: .85rem; }

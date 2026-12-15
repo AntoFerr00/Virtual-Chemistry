@@ -14,7 +14,7 @@
 // Approssimazioni dichiarate: Davies è affidabile fino a I ≈ 0,5 mol/L (oltre è solo indicativa),
 // γ = 1 per le specie neutre, volumi additivi, densità ≈ 1 g/mL, capacità termica dell'acqua,
 // Ksp indipendenti dalla temperatura.
-import { COMPONENTS, SOLIDS, METALS, INDICATORS, ION_TO_METAL, universalAbsorbance } from './species.js';
+import { COMPONENTS, COMPLEXES, DIMERS, SOLIDS, METALS, INDICATORS, ION_TO_METAL, universalAbsorbance } from './species.js';
 import { massOf } from './formula.js';
 
 const R = 8.314462618e-3; // kJ/(mol·K)
@@ -23,6 +23,31 @@ const DH_WATER = 55.84; // kJ/mol, H₂O → H⁺ + OH⁻
 const CP_WATER = 4.184; // J/(g·K)
 const GLASS_HEAT_CAPACITY = 80; // J/K, becher in vetro
 const EPS = 1e-15;
+// Entalpie standard di formazione (kJ/mol, NBS/NIST) dei prodotti delle reazioni con acidi ossidanti
+const DHF = { NO: 90.29, NO2: 33.18, SO2: -296.83, H2O: -285.83 };
+// Acido solforico "concentrato": sopra ~11 mol/L diventa ossidante (zolfo +6 → +4)
+const SULF_CONC = 11;
+// Acido nitrico: sopra ~8 mol/L il prodotto principale è NO₂ invece di NO (transizione empirica)
+const NITRIC_NO2 = 8;
+
+// Acidi concentrati: il modello delle soluzioni diluite non ne descrive l'entalpia né il punto di ebollizione.
+// φ(c) = entalpia in eccesso (kJ per mol di acido) rispetto alla soluzione diluita, dalle entalpie integrali di soluzione
+// (NBS Tables of Chemical Thermodynamic Properties, 1982); è una funzione di stato della concentrazione, quindi il calore
+// è lo stesso versando l'acido nell'acqua o l'acqua nell'acido (cambia solo dove si libera: da qui il pericolo).
+const PHI_SULF = [[0.1, 0], [0.54, 0.7], [1.05, 1.7], [2.02, 2.9], [4.46, 7.0], [7.36, 16.2], [9.83, 25.2], [11.76, 32.1], [14.52, 45.7], [18.76, 73.5]];
+const PHI_NITRIC = [[1.07, 0], [2.07, 0.3], [4.66, 1.7], [7.9, 5.7], [10.89, 10.3], [13.37, 14.3], [17.24, 19.9], [23.96, 33.3]];
+// Temperatura di ebollizione (°C) delle soluzioni acquose degli acidi (CRC Handbook); HNO₃ forma un azeotropo a 120,5 °C (68%).
+const TB_SULF = [[0, 100], [1.1, 101], [2.3, 102.5], [4.6, 111], [7.1, 123], [9.17, 141], [11.5, 166], [14.1, 203], [16.65, 262], [17.97, 310], [18.4, 338]];
+const TB_NITRIC = [[0, 100], [5, 104], [10, 111], [15.2, 120.5]];
+const NITRIC_AZEO = 15.2;
+function interp(tab, x) {
+  if (x <= tab[0][0]) return tab[0][1];
+  for (let i = 1; i < tab.length; i++) if (x <= tab[i][0]) {
+    const [x0, y0] = tab[i - 1], [x1, y1] = tab[i];
+    return y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+  }
+  return tab[tab.length - 1][1];
+}
 
 export const AMBIENT_T = 25;
 // activity: true = coefficienti di attività di Davies; false = soluzione ideale (γ = 1)
@@ -47,7 +72,12 @@ function makeContext(Tc) {
     });
     cum[id] = lk; cumH[id] = hk;
   }
-  return { Tc, logKw: -pKw(Tc), cum, cumH, lgH: 0, lgOH: 0, I: 0, lg: z => 0 };
+  // costanti di formazione dei complessi alla temperatura T (van 't Hoff)
+  const cxLogB = {};
+  for (const [id, c] of Object.entries(COMPLEXES)) cxLogB[id] = c.logB - c.dH / (R * LN10) * (1 / T - 1 / 298.15);
+  const dimLogB = {};
+  for (const [m, d] of Object.entries(DIMERS)) dimLogB[m] = d.logB;
+  return { Tc, logKw: -pKw(Tc), cum, cumH, cxLogB, dimLogB, lgH: 0, lgOH: 0, I: 0, lg: z => 0 };
 }
 
 // Costante A dell'equazione di Debye–Hückel/Davies in funzione della temperatura (°C)
@@ -60,14 +90,14 @@ export function logGamma(z, I, Tc) {
   return -daviesA(Tc) * z * z * (sq / (1 + sq) - 0.3 * Ic);
 }
 
-// Contesto "condizionale": costanti cumulative espresse in concentrazioni per una data forza ionica,
+// Contesto "condizionale": costanti espresse in concentrazioni per una data forza ionica,
 // in modo che le frazioni α restino frazioni di concentrazione con log a(H⁺) come variabile.
 function activityContext(base, I) {
   if (!(I > 0)) return base;
   const Tc = base.Tc;
   const lgt = new Float64Array(9);
   for (let z = -4; z <= 4; z++) lgt[z + 4] = logGamma(z, I, Tc);
-  const lg = z => lgt[z + 4];
+  const lg = z => (z >= -4 && z <= 4 ? lgt[z + 4] : logGamma(z, I, Tc));
   const cum = {};
   for (const [id, c] of Object.entries(COMPONENTS)) {
     const lk = base.cum[id];
@@ -75,33 +105,14 @@ function activityContext(base, I) {
     const g0 = lg(c.z0);
     cum[id] = lk.map((v, i) => v + g0 - lg(c.z0 - i));
   }
-  return { ...base, cum, lg, lgH: lg(1), lgOH: lg(-1), I };
-}
-
-function ionicStrength(diss, V, logh, ctx) {
-  let I = Math.pow(10, logh - ctx.lgH) + Math.pow(10, ctx.logKw - logh - ctx.lgOH);
-  for (const [id, n] of Object.entries(diss)) {
-    if (!(n > EPS)) continue;
-    const c = COMPONENTS[id];
-    const a = alphas(id, logh, ctx);
-    for (let i = 0; i < a.length; i++) { const z = c.z0 - i; I += n / V * a[i] * z * z; }
-  }
-  return I / 2;
-}
-
-// Speciazione senza solidi, con iterazione sulla forza ionica
-export function speciate(diss, V, Tc) {
-  const base = ctxFor(Tc);
-  let ctx = base, logh = solveLogH(diss, V, base), I = 0;
-  if (!settings.activity) return { logh, ctx, I };
-  for (let it = 0; it < 30; it++) {
-    const In = ionicStrength(diss, V, logh, ctx);
-    if (Math.abs(In - I) < 1e-7 + 1e-5 * In) { I = In; break; }
-    I = In;
-    ctx = activityContext(base, I);
-    logh = solveLogH(diss, V, ctx);
-  }
-  return { logh, ctx, I };
+  // β' = β · γ(M) · γ(L)ⁿ / γ(MLₙ)
+  const cxLogB = {};
+  for (const [id, c] of Object.entries(COMPLEXES))
+    cxLogB[id] = base.cxLogB[id] + lg(COMPONENTS[c.metal].z0) + c.n * lg(COMPONENTS[c.lig].z0 - c.lvl) - lg(c.z);
+  // [M₂(OH)₂] = *β₂₂·(γ_M[M])² / (γ_D·a(H⁺)²)
+  const dimLogB = {};
+  for (const [m, d] of Object.entries(DIMERS)) dimLogB[m] = base.dimLogB[m] + 2 * lg(COMPONENTS[m].z0) - lg(d.z);
+  return { ...base, cum, cxLogB, dimLogB, lg, lgH: lg(1), lgOH: lg(-1), I };
 }
 
 const ctxCache = new Map();
@@ -125,22 +136,175 @@ export function alphas(id, logh, ctx) {
   return L;
 }
 
-function avgCharge(id, logh, ctx) {
-  const a = alphas(id, logh, ctx);
-  const z0 = COMPONENTS[id].z0;
-  let q = 0;
-  for (let i = 0; i < a.length; i++) q += a[i] * (z0 - i);
-  return q;
+// log10 della frazione α del livello "lvl" e carica media di un sistema acido-base
+function logAlpha(lk, lvl, logh) {
+  const n = lk.length;
+  if (n === 1) return 0;
+  let max = -Infinity;
+  for (let i = 0; i < n; i++) { const L = lk[i] - i * logh; BUF[i] = L; if (L > max) max = L; }
+  let s = 0;
+  for (let i = 0; i < n; i++) s += Math.pow(10, BUF[i] - max);
+  return BUF[lvl] - max - Math.log10(s);
+}
+function avgChargeLk(lk, z0, logh) {
+  const n = lk.length;
+  if (n === 1) return z0;
+  let max = -Infinity;
+  for (let i = 0; i < n; i++) { const L = lk[i] - i * logh; BUF[i] = L; if (L > max) max = L; }
+  let sum = 0, q = 0;
+  for (let i = 0; i < n; i++) { const w = Math.pow(10, BUF[i] - max); sum += w; q += w * (z0 - i); }
+  return q / sum;
+}
+
+// ---------- Complessi metallo–legante ----------
+// Incognite: concentrazione libera del legante nella forma attiva (per esempio [NH₃]) per ogni legante.
+// Dato [L], il bilancio di massa del metallo dà subito il metallo libero:
+//     [M] = C_M / (1/α₀(M) + Σ βⱼ [L]ⁿʲ)
+// e il bilancio di massa del legante  C_L = [L]/α(L) + Σ nⱼ [MLⱼ]  si risolve con Newton (con intervallo di sicurezza),
+// alternando i leganti (Gauss–Seidel) se sono più di uno.
+const WARM = {}; // ultima soluzione per legante: punto di partenza per il calcolo successivo
+function cxPlan(diss, V, ctx) {
+  let found = null;
+  for (const id in COMPLEXES) {
+    const c = COMPLEXES[id];
+    if (diss[c.metal] > EPS && diss[c.lig] > EPS) (found ||= []).push(c);
+  }
+  let dims = null;
+  for (const m in DIMERS) if (diss[m] / V > 1e-5) (dims ||= []).push(m);
+  if (!found && !dims) return null;
+  found ||= [];
+  const metals = [], ligs = [], mIdx = {}, lIdx = {};
+  for (const m of dims || []) { mIdx[m] = metals.length; metals.push({ id: m, T: diss[m] / V, lk: ctx.cum[m], z0: COMPONENTS[m].z0, cx: [], dim: ctx.dimLogB[m], dz: DIMERS[m].z }); }
+  for (const c of found) {
+    if (!(c.metal in mIdx)) { mIdx[c.metal] = metals.length; metals.push({ id: c.metal, T: diss[c.metal] / V, lk: ctx.cum[c.metal], z0: COMPONENTS[c.metal].z0, cx: [] }); }
+    if (!(c.lig in lIdx)) { lIdx[c.lig] = ligs.length; ligs.push({ id: c.lig, T: diss[c.lig] / V, lk: ctx.cum[c.lig], z0: COMPONENTS[c.lig].z0, lvl: c.lvl, x: WARM[c.lig], metals: [] }); }
+  }
+  const list = found.map(c => ({ c, m: mIdx[c.metal], l: lIdx[c.lig], n: c.n, logB: ctx.cxLogB[c.id], z: c.z, conc: 0 }));
+  for (const j of list) {
+    metals[j.m].cx.push(j);
+    if (!ligs[j.l].metals.includes(j.m)) ligs[j.l].metals.push(j.m);
+  }
+  return { metals, ligs, list, involved: new Set([...Object.keys(mIdx), ...Object.keys(lIdx)]) };
+}
+
+function cxSolve(plan, logh) {
+  const { metals, ligs } = plan;
+  for (const m of metals) { m.la0 = logAlpha(m.lk, 0, logh); m.a = m.dim != null ? 2 * Math.pow(10, m.dim - 2 * logh) : 0; }
+  // metallo libero dal bilancio  C_M = b·[M] + a·[M]²  (a = 2·*β₂₂/a(H⁺)², dimero)
+  const solveM = (m, b) => {
+    if (!m.a) return [m.T / b, b];
+    const sq = Math.sqrt(b * b + 4 * m.a * m.T);
+    return [2 * m.T / (b + sq), sq]; // forma numericamente stabile di (−b + √Δ)/(2a)
+  };
+  for (const l of ligs) {
+    l.la = logAlpha(l.lk, l.lvl, logh);
+    l.hi = Math.log10(l.T) + l.la; // tutto il legante libero
+    if (!(l.x <= l.hi && l.x > l.hi - 40)) l.x = l.hi - 1;
+  }
+  // residuo del bilancio del legante e sua derivata esatta rispetto a log[L]
+  const evalLig = (l, li, x) => {
+    const free = Math.pow(10, x - l.la);
+    let Rv = free - l.T, dR = LN10 * free;
+    for (const mi of l.metals) {
+      const m = metals[mi];
+      let b = Math.pow(10, -m.la0);
+      for (const j of m.cx) { j.w = Math.pow(10, j.logB + j.n * (j.l === li ? x : ligs[j.l].x)); b += j.w; }
+      const [M, sq] = solveM(m, b);
+      let S1 = 0, S2 = 0;
+      for (const j of m.cx) if (j.l === li) { S1 += j.n * j.w; S2 += j.n * j.n * j.w; }
+      // legante legato B = [M]·S1;  dB/dx = ln10·[M]·(S2 − S1²/√Δ)
+      Rv += M * S1;
+      dR += LN10 * M * (S2 - S1 * S1 / sq);
+    }
+    return [Rv, dR];
+  };
+  const sweeps = ligs.length > 1 ? 60 : 1;
+  for (let sw = 0; sw < sweeps; sw++) {
+    let maxd = 0;
+    for (let li = 0; li < ligs.length; li++) {
+      const l = ligs[li];
+      let lo = l.hi - 40, hi = l.hi, x = l.x;
+      const x0 = x;
+      for (let it = 0; it < 80; it++) {
+        const [Rv, dR] = evalLig(l, li, x);
+        if (Math.abs(Rv) <= 1e-13 * l.T) break;
+        if (Rv > 0) hi = x; else lo = x;
+        let xn = x - Rv / dR; // dR = dR/d(log₁₀ L)
+        if (!(xn > lo && xn < hi)) xn = (lo + hi) / 2;
+        if (Math.abs(xn - x) < 1e-14) { x = xn; break; }
+        x = xn;
+      }
+      l.x = x;
+      maxd = Math.max(maxd, Math.abs(x - x0));
+    }
+    if (maxd < 1e-11) break;
+  }
+  // concentrazioni finali
+  for (const m of metals) {
+    let b = Math.pow(10, -m.la0);
+    for (const j of m.cx) { j.w = Math.pow(10, j.logB + j.n * ligs[j.l].x); b += j.w; }
+    const [M] = solveM(m, b);          // metallo libero nella forma Mⁿ⁺(aq)
+    m.free = M * Math.pow(10, -m.la0); // metallo non complessato (aquo + idrosso mononucleari)
+    m.dimer = m.a * M * M / 2;
+    for (const j of m.cx) j.conc = M * j.w;
+  }
+  for (const l of ligs) { l.free = Math.pow(10, l.x - l.la); WARM[l.id] = l.x; }
+}
+
+// Concentrazioni (mol/L) dei componenti non complessati e dei complessi, a pH dato
+export function speciesAt(diss, V, logh, ctx) {
+  const free = {};
+  for (const k in diss) if (diss[k] > EPS) free[k] = diss[k] / V;
+  const cx = [], dim = [];
+  const plan = cxPlan(diss, V, ctx);
+  if (plan) {
+    cxSolve(plan, logh);
+    for (const m of plan.metals) free[m.id] = m.free;
+    for (const l of plan.ligs) free[l.id] = l.free;
+    for (const j of plan.list) cx.push({ id: j.c.id, c: j.conc });
+    for (const m of plan.metals) if (m.a) dim.push({ metal: m.id, c: m.dimer });
+  }
+  return { free, cx, dim };
+}
+
+function ionicStrength(diss, V, logh, ctx) {
+  const st = speciesAt(diss, V, logh, ctx);
+  let I = Math.pow(10, logh - ctx.lgH) + Math.pow(10, ctx.logKw - logh - ctx.lgOH);
+  for (const [id, c] of Object.entries(st.free)) {
+    const z0 = COMPONENTS[id].z0;
+    const a = alphas(id, logh, ctx);
+    for (let i = 0; i < a.length; i++) { const z = z0 - i; I += c * a[i] * z * z; }
+  }
+  for (const x of st.cx) { const z = COMPLEXES[x.id].z; I += x.c * z * z; }
+  for (const x of st.dim) { const z = DIMERS[x.metal].z; I += x.c * z * z; }
+  return I / 2;
+}
+
+// Speciazione senza solidi, con iterazione sulla forza ionica
+export function speciate(diss, V, Tc) {
+  const base = ctxFor(Tc);
+  let ctx = base, logh = solveLogH(diss, V, base), I = 0;
+  if (!settings.activity) return { logh, ctx, I };
+  for (let it = 0; it < 30; it++) {
+    const In = ionicStrength(diss, V, logh, ctx);
+    if (Math.abs(In - I) < 1e-7 + 1e-5 * In) { I = In; break; }
+    I = In;
+    ctx = activityContext(base, I);
+    logh = solveLogH(diss, V, ctx);
+  }
+  return { logh, ctx, I };
 }
 
 // Risolve il bilancio di carica (in concentrazioni): restituisce log10 a(H⁺)
 const BUF = new Float64Array(16);
 export function solveLogH(diss, V, ctx) {
+  const plan = cxPlan(diss, V, ctx);
   const list = [];
   let strong = 0;
   for (const k in diss) {
     const n = diss[k];
     if (!(n > EPS)) continue;
+    if (plan && plan.involved.has(k)) continue;
     const lk = ctx.cum[k];
     if (lk.length === 1) strong += n / V * COMPONENTS[k].z0;
     else list.push(n / V, lk, COMPONENTS[k].z0);
@@ -149,25 +313,44 @@ export function solveLogH(diss, V, ctx) {
   const f = pH => {
     const logh = -pH;
     let s = Math.pow(10, logh - lgH) - Math.pow(10, logKw - logh - lgOH) + strong;
-    for (let j = 0; j < list.length; j += 3) {
-      const c = list[j], lk = list[j + 1], z0 = list[j + 2];
-      const n = lk.length;
-      let max = -Infinity;
-      for (let i = 0; i < n; i++) { const L = lk[i] - i * logh; BUF[i] = L; if (L > max) max = L; }
-      let sum = 0, q = 0;
-      for (let i = 0; i < n; i++) { const w = Math.pow(10, BUF[i] - max); sum += w; q += w * (z0 - i); }
-      s += c * q / sum;
+    for (let j = 0; j < list.length; j += 3) s += list[j] * avgChargeLk(list[j + 1], list[j + 2], logh);
+    if (plan) {
+      cxSolve(plan, logh);
+      for (const m of plan.metals) s += m.free * avgChargeLk(m.lk, m.z0, logh);
+      for (const l of plan.ligs) s += l.free * avgChargeLk(l.lk, l.z0, logh);
+      for (const j of plan.list) s += j.conc * j.z;
+      for (const m of plan.metals) if (m.a) s += m.dimer * m.dz;
     }
     return s;
   };
-  let lo = -2, hi = 16;
-  if (f(lo) <= 0) return -lo;
-  if (f(hi) >= 0) return -hi;
-  for (let it = 0; it < 46; it++) {
-    const mid = (lo + hi) / 2;
-    if (f(mid) > 0) lo = mid; else hi = mid;
+  return -brent(f, -2, 16);
+}
+
+// Radice di una funzione decrescente nell'intervallo [a, b] (metodo di Brent: bisezione + secante + interpolazione inversa)
+function brent(f, a, b, tol = 1e-12) {
+  let fa = f(a), fb = f(b);
+  if (fa <= 0) return a;
+  if (fb >= 0) return b;
+  let c = a, fc = fa, d = b - a, e = d;
+  for (let it = 0; it < 100; it++) {
+    if ((fb > 0) === (fc > 0)) { c = a; fc = fa; d = e = b - a; }
+    if (Math.abs(fc) < Math.abs(fb)) { a = b; b = c; c = a; fa = fb; fb = fc; fc = fa; }
+    const tol1 = 2e-16 * Math.abs(b) + tol / 2, xm = (c - b) / 2;
+    if (Math.abs(xm) <= tol1 || fb === 0) return b;
+    if (Math.abs(e) >= tol1 && Math.abs(fa) > Math.abs(fb)) {
+      const s = fb / fa;
+      let p, q;
+      if (a === c) { p = 2 * xm * s; q = 1 - s; }
+      else { const qq = fa / fc, r = fb / fc; p = s * (2 * xm * qq * (qq - r) - (b - a) * (r - 1)); q = (qq - 1) * (r - 1) * (s - 1); }
+      if (p > 0) q = -q; else p = -p;
+      if (2 * p < Math.min(3 * xm * q - Math.abs(tol1 * q), Math.abs(e * q))) { e = d; d = p / q; }
+      else { d = xm; e = d; }
+    } else { d = xm; e = d; }
+    a = b; fa = fb;
+    b += Math.abs(d) > tol1 ? d : (xm > 0 ? tol1 : -tol1);
+    fb = f(b);
   }
-  return -(lo + hi) / 2;
+  return b;
 }
 
 function round(x, d = 3) { const p = 10 ** d; return Math.round(x * p) / p; }
@@ -181,8 +364,8 @@ export class Solution {
     this.settled = {};     // moli di precipitato depositate sul fondo
     this.metals = {};      // { Mg: moli }
     this.indicators = {};  // gocce
-    this.gasOut = { CO2: 0, H2: 0 };
-    this.gasRate = { CO2: 0, H2: 0 };
+    this.gasOut = { CO2: 0, H2: 0, NO: 0, NO2: 0, SO2: 0 };
+    this.gasRate = { CO2: 0, H2: 0, NO: 0, NO2: 0, SO2: 0 };
     this.result = null;
     this.events = [];
     this.lastEqT = null;
@@ -226,12 +409,16 @@ export class Solution {
     if (this.V > 0) this.T += q * 1000 / this.heatCapacity;
     this.equilibrate(true);
     this._solidEvents(prevSolids);
+    this._complexEvents();
     return { q, dT: this.T - T0 };
   }
 
   addWater(VL) {
     const w = new Solution();
     w.V = VL;
+    const cS = this.V > 0 ? Math.max((this.comps.sulfate || 0), (this.comps.NO3 || 0) * 0.5) / this.V : 0;
+    if (cS >= 10 && VL > 0.05 * this.V)
+      this.events.push({ type: 'warn', text: '⚠ Hai versato acqua su un acido concentrato! Nella realtà il calore si libera tutto nel primo strato d\'acqua, che può bollire e far schizzare l\'acido. Si versa sempre l\'acido nell\'acqua, lentamente.' });
     return this._mixIn(w);
   }
 
@@ -241,6 +428,14 @@ export class Solution {
     const n = conc * VL;
     for (const [k, v] of Object.entries(reagent.comps)) s.comps[k] = v * n;
     s.equilibrate();
+    // (l'entalpia di diluizione degli acidi concentrati è nella funzione di stato enthalpyState)
+    const concentrated = conc >= 10 && (reagent.comps.sulfate || reagent.comps.NO3) && !reagent.comps.Na && !reagent.comps.K;
+    if (concentrated && this.V > 0)
+      this.events.push({ type: 'info', text: 'Acido concentrato versato nell\'acqua: è il modo corretto ("prima l\'acqua, poi l\'acido"). Il calore di diluizione scalda la soluzione.' });
+    // acqua (o soluzione diluita) versata su un acido concentrato: pericolo di schizzi
+    const cS = this.V > 0 ? Math.max((this.comps.sulfate || 0), (this.comps.NO3 || 0) * 0.5) / this.V : 0;
+    if (cS >= 10 && VL > 0.05 * this.V && !concentrated)
+      this.events.push({ type: 'warn', text: '⚠ Hai versato acqua su un acido concentrato! Nella realtà il calore si libera tutto nel primo strato d\'acqua, che può bollire e far schizzare l\'acido. Si versa sempre l\'acido nell\'acqua, lentamente.' });
     return this._mixIn(s);
   }
 
@@ -277,6 +472,7 @@ export class Solution {
     this.T += q * 1000 / this.heatCapacity;
     this.equilibrate(true);
     this._solidEvents(prevSolids);
+    this._complexEvents();
     return { n, M, q, dT: this.T - T0 };
   }
 
@@ -322,14 +518,14 @@ export class Solution {
     const p = {};
     for (const sid of cand) p[sid] = this.solids[sid] || 0;
 
-    const logQ = (sid, d, logh) => {
+    const logQ = (sid, st, logh) => {
       let s = 0;
       for (const [c, nu, lvl = 0] of SOLIDS[sid].ions) {
         let lc;
         if (c === 'OH') lc = ctx.logKw - logh;
         else {
-          const conc = d[c] / V;
-          if (conc <= 0) return -Infinity;
+          const conc = st.free[c]; // non complessato
+          if (!(conc > 0)) return -Infinity;
           // attività dello ione = concentrazione · γ(z)
           lc = Math.log10(conc) + Math.log10(alphas(c, logh, ctx)[lvl]) + ctx.lg(COMPONENTS[c].z0 - lvl);
         }
@@ -337,7 +533,7 @@ export class Solution {
       }
       return s;
     };
-    const g = (sid) => { const d = this.dissolved(p); const lh = solveLogH(d, V, ctx); return logQ(sid, d, lh) - Math.log10(SOLIDS[sid].ksp); };
+    const g = (sid) => { const d = this.dissolved(p); const lh = solveLogH(d, V, ctx); return logQ(sid, speciesAt(d, V, lh, ctx), lh) - Math.log10(SOLIDS[sid].ksp); };
 
     for (let iterI = 0; iterI < 25; iterI++) {
     if (cand.length) {
@@ -392,17 +588,25 @@ export class Solution {
 
     const d = this.dissolved();
     const logh = solveLogH(d, V, ctx);
+    const st = speciesAt(d, V, logh, ctx);
     const species = [];
-    for (const [id, n] of Object.entries(d)) {
-      if (n <= EPS) continue;
+    for (const [id, c] of Object.entries(st.free)) {
       const a = alphas(id, logh, ctx);
-      COMPONENTS[id].sp.forEach((name, i) => { const z = COMPONENTS[id].z0 - i; species.push({ comp: id, level: i, name, z, c: n / V * a[i], gamma: Math.pow(10, ctx.lg(z)) }); });
+      COMPONENTS[id].sp.forEach((name, i) => { const z = COMPONENTS[id].z0 - i; species.push({ comp: id, level: i, name, z, c: c * a[i], gamma: Math.pow(10, ctx.lg(z)) }); });
+    }
+    for (const x of st.cx) {
+      const C = COMPLEXES[x.id];
+      species.push({ cx: x.id, comp: null, name: C.name, z: C.z, c: x.c, gamma: Math.pow(10, ctx.lg(C.z)) });
+    }
+    for (const x of st.dim) {
+      const D = DIMERS[x.metal];
+      species.push({ dim: x.metal, comp: null, name: D.name, z: D.z, c: x.c, gamma: Math.pow(10, ctx.lg(D.z)) });
     }
     // h, oh = concentrazioni; il pH è definito sull'attività: pH = −log a(H⁺)
     const h = Math.pow(10, logh - ctx.lgH), oh = Math.pow(10, ctx.logKw - logh - ctx.lgOH);
     this.lastI = I;
     this.result = {
-      pH: -logh, logh, h, oh, pKw: -ctx.logKw, species, diss: d, ctx, T: this.T,
+      pH: -logh, logh, h, oh, pKw: -ctx.logKw, species, diss: d, free: st.free, cx: st.cx, dim: st.dim, ctx, T: this.T,
       I, gamma1: Math.pow(10, ctx.lgH), gamma2: Math.pow(10, ctx.lg(2)), gamma3: Math.pow(10, ctx.lg(3)),
       activity: settings.activity, outOfRange: settings.activity && I > DAVIES_MAX_I,
     };
@@ -417,21 +621,38 @@ export class Solution {
     const r = this._ensureEq();
     if (!r) return 0;
     let H = DH_WATER * r.oh * this.V;
-    for (const [id, n] of Object.entries(r.diss)) {
+    for (const [id, c] of Object.entries(r.free)) {
       const hk = r.ctx.cumH[id];
-      if (hk.length === 1 || n <= EPS) continue;
+      if (hk.length === 1 || !(c > 0)) continue;
       const a = alphas(id, r.logh, r.ctx);
-      for (let i = 1; i < a.length; i++) H += n * a[i] * hk[i];
+      for (let i = 1; i < a.length; i++) H += c * this.V * a[i] * hk[i];
     }
+    // complessi: entalpia del legante nella forma attiva + entalpia di formazione del complesso
+    for (const x of r.cx) {
+      const C = COMPLEXES[x.id];
+      H += x.c * this.V * (C.n * r.ctx.cumH[C.lig][C.lvl] + C.dH);
+    }
+    // acidi concentrati: entalpia in eccesso
+    const a = this.acidConc();
+    if (a.S > 0.1) H += a.S * this.V * interp(PHI_SULF, a.S);
+    if (a.N > 1) H += a.N * this.V * interp(PHI_NITRIC, a.N);
     return H;
+  }
+
+  // Concentrazioni (mol/L) di acido solforico e acido nitrico "come acidi" (non come sali: serve H⁺ libero)
+  acidConc() {
+    const r = this.result;
+    if (!r || this.V <= 0) return { S: 0, N: 0 };
+    const cS = (this.comps.sulfate || 0) / this.V, cN = (this.comps.NO3 || 0) / this.V;
+    return { S: cS * Math.min(1, r.h / Math.max(cS, 1e-12)), N: cN * Math.min(1, r.h / Math.max(cN, 1e-12)) };
   }
 
   conc(id, level = 0) {
     const r = this._ensureEq();
     if (!r) return 0;
-    const n = r.diss[id] || 0;
-    if (!n) return 0;
-    return n / this.V * alphas(id, r.logh, r.ctx)[level];
+    const c = r.free[id] || 0;
+    if (!c) return 0;
+    return c * alphas(id, r.logh, r.ctx)[level];
   }
 
   _solidEvents(prev) {
@@ -444,7 +665,55 @@ export class Solution {
     }
     for (const [sid, before] of Object.entries(prev)) {
       if (before >= 1e-7 && !(this.solids[sid] >= 1e-9)) {
-        this.events.push({ type: 'dissolve', sid, text: `Il solido ${SOLIDS[sid].formula} si scioglie completamente` });
+        const why = this._dissolveReason(sid);
+        this.events.push({ type: 'dissolve', sid, text: `Il solido ${SOLIDS[sid].formula} si scioglie completamente${why ? ' ' + why.text : ''}`, eq: why?.eq });
+      }
+    }
+  }
+
+  // Perché si è sciolto un precipitato: complesso con un legante, idrossocomplesso (anfoterismo) o acido
+  _dissolveReason(sid) {
+    const r = this.result, S = SOLIDS[sid];
+    if (!r) return null;
+    const [metal, nuM] = S.ions[0];
+    const best = this._dominantComplex(metal);
+    if (best && nuM === 1) {
+      const C = COMPLEXES[best.id], lig = COMPONENTS[C.lig].sp[C.lvl];
+      const others = S.ions.slice(1).map(([c, nu, lvl = 0]) => `${cf(nu)}${c === 'OH' ? 'OH⁻' : COMPONENTS[c].sp[lvl]}(aq)`);
+      return { text: `formando lo ione complesso ${C.name.split(' (')[0]}`, eq: `${S.formula.replace(/(\d+)/g, d => d.replace(/\d/g, x => '₀₁₂₃₄₅₆₇₈₉'[x]))}(s) + ${cf(C.n)}${lig}(aq) → ${C.name.split(' (')[0]}(aq) + ${others.join(' + ')}` };
+    }
+    if (S.amphoteric && r.pH > 10) return { text: 'nella base in eccesso: l\'idrossido è anfotero', eq: S.amphoteric };
+    if (r.pH < 4) return { text: 'nell\'acido', eq: null };
+    return null;
+  }
+
+  _dominantComplex(metal) {
+    const r = this.result;
+    if (!r) return null;
+    const tot = (this.comps[metal] || 0) / this.V; // metallo totale, compreso quello nei precipitati
+    let best = null;
+    for (const x of r.cx) if (COMPLEXES[x.id].metal === metal && (!best || x.c > best.c)) best = x;
+    // un complesso colorato si nota anche quando è una frazione minore del metallo
+    const frac = best && COMPLEXES[best.id].eps ? 0.15 : 0.5;
+    return best && best.c > frac * tot && best.c > 1e-4 ? best : null;
+  }
+
+  _complexEvents() {
+    const r = this.result;
+    if (!r) return;
+    this._cxNoted ||= {};
+    for (const metal of new Set(r.cx.map(x => COMPLEXES[x.id].metal))) {
+      const best = this._dominantComplex(metal);
+      const prev = this._cxNoted[metal];
+      if (best && prev !== best.id) {
+        this._cxNoted[metal] = best.id;
+        const C = COMPLEXES[best.id];
+        const [name, d] = C.name.split(' ('), desc = d ? d.slice(0, -1) : '';
+        this.events.push({ type: 'complex', text: `Si forma lo ione complesso ${name}${desc ? ' — ' + desc : ''}`, eq: complexEquation(best.id) });
+      } else if (!best && prev) {
+        const tot = (this.comps[metal] || 0) / this.V;
+        const c = r.cx.find(x => x.id === prev)?.c || 0;
+        if (c < 0.1 * tot) delete this._cxNoted[metal];
       }
     }
   }
@@ -453,7 +722,7 @@ export class Solution {
   // env: { heaterW, stirring, ambient }
   step(dt, env = {}) {
     const ambient = env.ambient ?? AMBIENT_T;
-    this.gasRate = { CO2: 0, H2: 0 };
+    this.gasRate = { CO2: 0, H2: 0, NO: 0, NO2: 0, SO2: 0 };
     if (this.V < 1e-7) { this.T = ambient; return; }
     const r = this._ensureEq();
     let changed = false;
@@ -461,6 +730,13 @@ export class Solution {
     const H0 = this.enthalpyState();
     let qRxn = 0; // kJ rilasciati dalle reazioni redox
 
+    // Acidi ossidanti: concentrazioni analitiche
+    const cSulf = (this.comps.sulfate || 0) / this.V;
+    const fConcS = cSulf ** 6 / (cSulf ** 6 + SULF_CONC ** 6); // quota "solforico concentrato"
+    const cNO3 = this.conc('NO3');
+    const cHNO3 = Math.min(r.h, cNO3); // acido nitrico (H⁺ e NO₃⁻ insieme)
+    const fNO2 = cHNO3 ** 4 / (cHNO3 ** 4 + NITRIC_NO2 ** 4);
+    const aH = r.h * r.gamma1, aNO3 = cNO3 * r.gamma1;
     // Metalli
     for (const [mid, n] of Object.entries(this.metals)) {
       if (n <= 1e-12) { delete this.metals[mid]; continue; }
@@ -468,8 +744,11 @@ export class Solution {
       const S = Math.pow(n, 2 / 3) * (env.stirring ? 1.3 : 1);
       const kT = Math.exp(50 / R * (1 / 298.15 - 1 / (this.T + 273.15))); // Ea ≈ 50 kJ/mol
       // 1) con gli ioni H⁺ (solo metalli con E° < 0)
-      if (m.E0 < 0 && r.h > 1e-6) {
-        let dn = m.k * r.h * S * kT * dt;
+      // potenziale di Nernst della coppia Mⁿ⁺/M (con [Mⁿ⁺] ≥ 10⁻⁶ M: una superficie metallica "pulita")
+      const EM = m.E0 + 0.05916 / m.n * Math.log10(Math.max(this.conc(m.ion), 1e-6) * Math.pow(10, r.ctx.lg(m.n)));
+      const passiveN = m.passivates && cHNO3 > NITRIC_NO2;
+      if (m.E0 < 0 && r.h > 1e-6 && fConcS < 0.99 && !passiveN) {
+        let dn = m.k * r.h * S * kT * (1 - fConcS) * dt;
         dn = Math.min(dn, this.metals[mid], 0.25 * r.h * this.V / m.n + 0.02 * this.totalAcidity() / m.n);
         if (dn > 1e-15) {
           this.metals[mid] -= dn;
@@ -478,6 +757,62 @@ export class Solution {
           this.gasOut.H2 += h2; this.gasRate.H2 += h2 / dt;
           qRxn += -COMPONENTS[m.ion].dHf * dn;
           changed = true;
+        }
+      }
+      // 1b) acido nitrico: NO₃⁻ + 4H⁺ + 3e⁻ → NO + 2H₂O (E° = 0,957 V) oppure NO₃⁻ + 2H⁺ + e⁻ → NO₂ + H₂O (E° = 0,803 V).
+      //     Attacca anche rame e argento, che non reagiscono con HCl. Il ferro si passiva nell'acido concentrato.
+      if (this.metals[mid] > 1e-12 && cNO3 > 1e-4 && r.h > 1e-4) {
+        const EN = 0.957 + 0.05916 / 3 * Math.log10(aNO3 * aH ** 4 / 1e-3);
+        if (passiveN) {
+          if (!this._passNoted?.[mid + 'N']) { (this._passNoted ||= {})[mid + 'N'] = true; this.events.push({ type: 'redox', text: `${m.name.split(' ')[0]} non si scioglie nell'acido nitrico concentrato: si passiva (un sottile strato di ossido protegge il metallo)` }); }
+        } else if (EN > EM + 0.05) {
+          // velocità ∝ [HNO₃]³: il rame è quasi inerte in HNO₃ 1 M, reagisce in pochi minuti a 6 M, violentemente a 15 M
+          const kN = m.kN * cHNO3 ** 3 * S * kT;
+          // per mole di metallo: elettroni n; NO₃⁻ e H⁺ consumati secondo la miscela NO/NO₂
+          const perNO3 = m.n * (fNO2 + (1 - fNO2) / 3), perH = m.n * (2 * fNO2 + 4 / 3 * (1 - fNO2));
+          let dn = Math.min(kN * dt, this.metals[mid], 0.25 * r.h * this.V / perH, 0.25 * (this.comps.NO3 || 0) / perNO3);
+          if (dn > 1e-15) {
+            this.metals[mid] -= dn;
+            this.comps[m.ion] = (this.comps[m.ion] || 0) + dn;
+            this.comps.NO3 -= dn * perNO3;
+            const nNO2 = dn * m.n * fNO2, nNO = dn * m.n * (1 - fNO2) / 3;
+            this.gasOut.NO2 += nNO2; this.gasRate.NO2 += nNO2 / dt;
+            this.gasOut.NO += nNO; this.gasRate.NO += nNO / dt;
+            // ΔH = ΔfH(Mⁿ⁺) + Σ ΔfH(prodotti) − ΔfH(NO₃⁻ consumato)   (ΔfH di H⁺ = 0)
+            const dH = COMPONENTS[m.ion].dHf * dn + nNO2 * (DHF.NO2 + DHF.H2O) + nNO * (DHF.NO + 2 * DHF.H2O) - COMPONENTS.NO3.dHf * dn * perNO3;
+            qRxn += -dH;
+            changed = true;
+            const key = mid + (fNO2 > 0.5 ? 'NO2' : 'NO');
+            if (!(this._oxNoted ||= {})[key] && dn / dt > 3e-7) { // solo se la reazione è visibile
+              this._oxNoted[key] = true;
+              this.events.push(fNO2 > 0.5
+                ? { type: 'gas', text: `${m.name.split(' ')[0]} reagisce vivacemente con l'acido nitrico concentrato: fumi bruno-rossastri di NO₂ (tossico!)`, eq: nitricEquation(mid, 'NO2') }
+                : { type: 'gas', text: `${m.name.split(' ')[0]} si scioglie nell'acido nitrico: si sviluppa NO, incolore, che all'aria diventa NO₂ bruno (2NO + O₂ → 2NO₂)`, eq: nitricEquation(mid, 'NO') });
+            }
+          }
+        }
+      }
+      // 1c) acido solforico concentrato e caldo: SO₄²⁻ + 4H⁺ + 2e⁻ → SO₂ + 2H₂O. Serve acido concentrato (poca acqua)
+      //     e calore (Ea elevata); il ferro a freddo si passiva.
+      if (this.metals[mid] > 1e-12 && fConcS > 0.01) {
+        const kTS = Math.min(200, Math.exp(90 / R * (1 / 373.15 - 1 / (this.T + 273.15)))); // Ea ≈ 90 kJ/mol, riferita a 100 °C
+        if (m.passivates && this.T < 60) {
+          if (!this._passNoted?.[mid + 'S']) { (this._passNoted ||= {})[mid + 'S'] = true; this.events.push({ type: 'redox', text: `${m.name.split(' ')[0]} a freddo si passiva nell'acido solforico concentrato` }); }
+        } else {
+          let dn = Math.min(m.kS * fConcS * S * kTS * dt, this.metals[mid], 0.25 * (this.comps.sulfate || 0) / (m.n / 2));
+          if (dn > 1e-15) {
+            this.metals[mid] -= dn;
+            this.comps[m.ion] = (this.comps[m.ion] || 0) + dn;
+            const nS = dn * m.n / 2;
+            this.comps.sulfate -= nS;
+            this.gasOut.SO2 += nS; this.gasRate.SO2 += nS / dt;
+            qRxn += -(COMPONENTS[m.ion].dHf * dn + nS * (DHF.SO2 + 2 * DHF.H2O - COMPONENTS.sulfate.dHf));
+            changed = true;
+            if (!(this._oxNoted ||= {})[mid + 'SO2'] && dn / dt > 3e-7) {
+              this._oxNoted[mid + 'SO2'] = true;
+              this.events.push({ type: 'gas', text: `${m.name.split(' ')[0]} viene ossidato dall'acido solforico concentrato e caldo: si sviluppa SO₂, gas dall'odore pungente`, eq: sulfuricEquation(mid) });
+            }
+          }
         }
       }
       // 2) spostamento di un catione meno attivo: M + Xᵐ⁺ → Mⁿ⁺ + X
@@ -557,12 +892,20 @@ export class Solution {
     const hLoss = 0.9 + 0.006 * this.massG; // W/K
     dT += (heater - hLoss * (this.T - ambient)) * dt / C;
     let T = this.T + dT;
-    // Ebollizione: oltre 100 °C l'energia vaporizza l'acqua (2257 J/g)
-    const Tb = 100;
+    // Ebollizione: l'energia in eccesso vaporizza l'acqua (2257 J/g). Gli acidi concentrati innalzano
+    // la temperatura di ebollizione; evaporando l'acqua l'acido si concentra.
+    const ac = this.acidConc();
+    const Tb = Math.max(interp(TB_SULF, ac.S), interp(TB_NITRIC, Math.min(ac.N, NITRIC_AZEO)));
+    this.Tb = Tb;
     if (T > Tb) {
       const excessJ = (T - Tb) * C;
-      const dm = excessJ / 2257;
-      this.V = Math.max(0, this.V - dm / 1000);
+      let dV = excessJ / 2257 / 1000;
+      // non si può evaporare oltre l'acido solforico puro (≈ 0,053 L/mol)
+      const Vmin = (ac.S > 0 ? (this.comps.sulfate || 0) * 0.0534 : 0);
+      dV = Math.max(0, Math.min(dV, this.V - Vmin * 1.02));
+      // l'acido nitrico all'azeotropo distilla insieme all'acqua
+      if (ac.N >= NITRIC_AZEO * 0.98) this.comps.NO3 = Math.max(0, (this.comps.NO3 || 0) - dV * NITRIC_AZEO);
+      this.V = Math.max(0, this.V - dV);
       this.boiling = true;
       T = Tb;
       this.dirty = true;
@@ -577,6 +920,7 @@ export class Solution {
     }
     if (this.dirty || Math.abs(this.T - this.lastEqT) > 0.25) this.equilibrate(true);
     if (Object.keys(prevSolids).length || Object.keys(this.solids).length) this._solidEvents(prevSolids);
+    if (changed) this._complexEvents();
   }
 
   totalAcidity() {
@@ -584,7 +928,7 @@ export class Solution {
     const r = this._ensureEq();
     if (!r) return 0;
     let s = r.h * this.V;
-    for (const sp of r.species) if (sp.level < COMPONENTS[sp.comp].pKa.length && COMPONENTS[sp.comp].pKa[sp.level] < 7) s += sp.c * this.V;
+    for (const sp of r.species) if (sp.comp && sp.level < COMPONENTS[sp.comp].pKa.length && COMPONENTS[sp.comp].pKa[sp.level] < 7) s += sp.c * this.V;
     return s;
   }
 
@@ -594,9 +938,9 @@ export class Solution {
     const A = [0, 0, 0];
     if (r) {
       for (const sp of r.species) {
-        const e = COMPONENTS[sp.comp].eps;
+        const e = sp.cx ? COMPLEXES[sp.cx].eps : sp.dim ? DIMERS[sp.dim].eps : COMPONENTS[sp.comp].eps?.[sp.level];
         if (!e) continue;
-        for (let k = 0; k < 3; k++) A[k] += e[sp.level][k] * sp.c;
+        for (let k = 0; k < 3; k++) A[k] += e[k] * sp.c;
       }
       const mL = this.V * 1000;
       for (const [id, drops] of Object.entries(this.indicators)) {
@@ -639,6 +983,7 @@ export class Solution {
       pH: r ? r.pH : null,
       species: r ? r.species.filter(s => s.c > 1e-9).sort((a, b) => b.c - a.c) : [],
       h: r ? r.h : 0, oh: r ? r.oh : 0,
+      complexes: r ? r.species.filter(x => x.cx && x.c > 1e-6).sort((a, b) => b.c - a.c) : [],
       I: r ? r.I : 0, gamma1: r ? r.gamma1 : 1, activity: r ? r.activity : settings.activity, outOfRange: r ? r.outOfRange : false,
       solids: Object.entries(this.solids).map(([sid, n]) => ({ sid, n, mass: this.solidMass(sid), ...SOLIDS[sid] })),
       metals: Object.entries(this.metals).map(([mid, n]) => ({ mid, n, mass: n * massOf(METALS[mid].symbol), ...METALS[mid] })),
@@ -664,6 +1009,25 @@ export function redoxEquation(mid, other) {
   const c = k => k > 1 ? k : '';
   const ion = (sym, n) => `${sym}${n > 1 ? SUPN(n) : ''}⁺`;
   return `${c(a)}${m.symbol}(s) + ${c(b)}${ion(o.symbol, o.n)}(aq) → ${c(a)}${ion(m.symbol, m.n)}(aq) + ${c(b)}${o.symbol}(s)`;
+}
+const cf = k => (k > 1 ? k : '');
+function ionOf(m) { return `${m.symbol}${m.n > 1 ? SUPN(m.n) : ''}⁺`; }
+export function nitricEquation(mid, product) {
+  const m = METALS[mid];
+  if (product === 'NO2') // M + 2n H⁺ + n NO₃⁻ → Mⁿ⁺ + n NO₂ + n H₂O
+    return `${m.symbol}(s) + ${cf(2 * m.n)}H⁺(aq) + ${cf(m.n)}NO₃⁻(aq) → ${ionOf(m)}(aq) + ${cf(m.n)}NO₂(g) + ${cf(m.n)}H₂O(l)`;
+  // 3 M + 4n H⁺ + n NO₃⁻ → 3 Mⁿ⁺ + n NO + 2n H₂O  (semplificata per il MCD)
+  const g = gcd(3, m.n), a = 3 / g, b = m.n / g;
+  return `${cf(a)}${m.symbol}(s) + ${cf(4 * b)}H⁺(aq) + ${cf(b)}NO₃⁻(aq) → ${cf(a)}${ionOf(m)}(aq) + ${cf(b)}NO(g) + ${cf(2 * b)}H₂O(l)`;
+}
+export function sulfuricEquation(mid) {
+  const m = METALS[mid];
+  const g = gcd(2, m.n), a = 2 / g, b = m.n / g; // 2 M + 4n H⁺ + n SO₄²⁻ → 2 Mⁿ⁺ + n SO₂ + 2n H₂O
+  return `${cf(a)}${m.symbol}(s) + ${cf(4 * b)}H⁺(aq) + ${cf(b)}SO₄²⁻(aq) → ${cf(a)}${ionOf(m)}(aq) + ${cf(b)}SO₂(g) + ${cf(2 * b)}H₂O(l)`;
+}
+export function complexEquation(id) {
+  const C = COMPLEXES[id];
+  return `${COMPONENTS[C.metal].sp[0]}(aq) + ${cf(C.n)}${COMPONENTS[C.lig].sp[C.lvl]}(aq) ⇌ ${C.name.split(' (')[0]}(aq)   β${String(C.n).replace(/\d/g, d => '₀₁₂₃₄₅₆₇₈₉'[d])} = 10^${C.logB}`;
 }
 export function acidMetalEquation(mid) {
   const m = METALS[mid];

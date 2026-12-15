@@ -154,7 +154,7 @@ function renderTake() {
   if (r.kind === 'solution' || r.kind === 'water') {
     if (r.kind === 'solution') {
       p.append(h('label', { class: 'field' }, 'Concentrazione',
-        h('select', { onchange: e => { state.conc = +e.target.value; } }, ...r.conc.map(c => h('option', { value: c, selected: c === state.conc }, `${fmt(c, c < 0.1 ? 3 : c < 1 ? 2 : 1)} mol/L`)))));
+        h('select', { onchange: e => { state.conc = +e.target.value; } }, ...r.conc.map(c => h('option', { value: c, selected: c === state.conc }, r.concLabel?.[c] || `${fmt(c, c < 0.1 ? 3 : c < 1 ? 2 : 1)} mol/L`)))));
     }
     p.append(h('div', { class: 'btn-row', style: { marginBottom: '8px' } },
       ...[['pipette', 'Pipetta tarata'], ['cylinder', 'Cilindro graduato'], ['dropper', 'Contagocce']].map(([k, n]) =>
@@ -350,7 +350,11 @@ function updateAnalysis() {
     for (const m of s.metals) html += `<div>${m.symbol}: ${fmt(m.mass, 4)} g</div>`;
   }
   const g = sol.gasOut;
-  if (g.H2 > 1e-7 || g.CO2 > 1e-7) html += `<div style="margin-top:6px"><b>Gas liberati</b>: ${g.H2 > 1e-7 ? `H₂ ${fmt(g.H2 * 1000, 2)} mmol (≈ ${fmt(g.H2 * 24465, 1)} mL a 25 °C, 1 atm) ` : ''}${g.CO2 > 1e-7 ? `CO₂ ${fmt(g.CO2 * 1000, 2)} mmol` : ''}</div>`;
+  const GAS = { H2: 'H₂', CO2: 'CO₂', NO: 'NO', NO2: 'NO₂ (bruno, tossico)', SO2: 'SO₂ (pungente, tossico)' };
+  const gl = Object.entries(GAS).filter(([k]) => g[k] > 1e-7).map(([k, n]) => `${n} ${fmt(g[k] * 1000, 2)} mmol (≈ ${fmt(g[k] * 24465, 1)} mL a 25 °C, 1 atm)`);
+  if (gl.length) html += `<div style="margin-top:6px"><b>Gas liberati</b>: ${gl.join(' · ')}</div>`;
+  if (sol.Tb > 100.5) html += `<div style="margin-top:6px">Temperatura di ebollizione della soluzione: <b>${fmt(sol.Tb, 0)} °C</b> (l'acido concentrato innalza il punto di ebollizione)</div>`;
+  if (s.complexes?.length) html += `<div style="margin-top:6px"><b>Ioni complessi</b>: ${s.complexes.map(x => x.name.split(' (')[0]).join(', ')}</div>`;
   html += s.activity
     ? `<div class="hint" style="margin-top:8px">Modello: equilibri esatti (bilancio di carica, K<sub>a</sub>, K<sub>w</sub>(T), K<sub>sp</sub>) scritti sulle attività a = γ·c. γ dall'equazione di Davies: log γ = −A z² (√I/(1+√I) − 0,3·I). Il pH è −log a(H⁺), ciò che misura un pH-metro.</div>`
     : `<div class="hint" style="margin-top:8px">Modello: equilibri esatti (bilancio di carica, K<sub>a</sub>, K<sub>w</sub>(T), K<sub>sp</sub>) in soluzione ideale (attività = concentrazioni), come negli esercizi dei libri di testo.</div>`;
@@ -385,6 +389,11 @@ function beakerSVG() {
   <!-- vapore -->
   <g id="steam" opacity="0" fill="none" stroke="#e6f2ff" stroke-width="6" stroke-linecap="round" stroke-opacity=".25">
     <path d="M260 140 q-12 -25 0 -50 t0 -50"/><path d="M300 140 q12 -25 0 -50 t0 -50"/><path d="M340 140 q-12 -25 0 -50 t0 -50"/>
+  </g>
+  <!-- fumi di NO₂ (bruno-rossastri) sopra il becher -->
+  <defs><radialGradient id="fumeg"><stop offset="0" stop-color="#a0522d" stop-opacity=".75"/><stop offset="1" stop-color="#a0522d" stop-opacity="0"/></radialGradient></defs>
+  <g id="fumes" opacity="0">
+    <ellipse cx="270" cy="130" rx="70" ry="28" fill="url(#fumeg)"/><ellipse cx="330" cy="105" rx="80" ry="30" fill="url(#fumeg)"/><ellipse cx="300" cy="75" rx="90" ry="30" fill="url(#fumeg)"/>
   </g>
   <!-- contenuto -->
   <g clip-path="url(#beaker-inner)">
@@ -476,7 +485,12 @@ function drawMetals() {
 }
 
 function drawBubbles(dt, top) {
-  const rate = sol.gasRate.H2 + sol.gasRate.CO2; // mol/s (tempo simulato)
+  const gr = sol.gasRate;
+  const rate = gr.H2 + gr.CO2 + gr.NO + gr.NO2 + gr.SO2; // mol/s (tempo simulato)
+  // NO₂ è bruno; NO è incolore ma all'uscita dal liquido reagisce con l'ossigeno dell'aria e imbrunisce
+  const brown = gr.NO2 + 0.7 * gr.NO;
+  state.fume = (state.fume || 0) + (Math.min(1, brown * 6000) - (state.fume || 0)) * Math.min(1, dt * (brown > 0 ? 1.5 : 0.25));
+  $('#fumes', root)?.setAttribute('opacity', state.paused ? state.fume : state.fume.toFixed(3));
   if (sol.V > 0 && rate > 0 && !state.paused) {
     const n = Math.min(12, rate * state.speed * 4000 * dt + Math.random());
     const metalX = Object.keys(sol.metals).length ? 250 : null;
@@ -524,7 +538,7 @@ function updateReadouts() {
   $('#r-t', root).textContent = V > 2 ? fmt(sol.T + gauss(0.02), 1) : fmt(AMBIENT_T, 1);
   $('#r-v', root).textContent = V > 0 ? '≈ ' + fmt(V, 0) : '0';
   $('#r-time', root).textContent = timeStr(state.simTime);
-  $('#r-gas', root).textContent = fmt((sol.gasOut.H2 + sol.gasOut.CO2) * 1000, 2);
+  $('#r-gas', root).textContent = fmt(Object.values(sol.gasOut).reduce((a, b) => a + b, 0) * 1000, 2);
   let pp = 0;
   for (const sid of Object.keys(sol.solids)) pp += sol.solidMass(sid);
   $('#r-pp', root).textContent = fmt(pp * 1000, 1);
