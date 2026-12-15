@@ -1,0 +1,13 @@
+# Configurazione locale degli strumenti
+.claude/
+.vscode/
+.idea/
+
+# File di sistema
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Dipendenze e log (se in futuro si userà npm)
+node_modules/
+npm-debug.log*

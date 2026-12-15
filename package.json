@@ -1,0 +1,11 @@
+{
+  "name": "virtual-chemistry",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Laboratorio di chimica virtuale",
+  "scripts": {
+    "start": "python -m http.server 8123",
+    "test": "node tests/run.js"
+  }
+}
