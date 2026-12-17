@@ -237,6 +237,25 @@ console.log('--- Fluido ragnatela ---');
   eq('Lo stesso fluido nel lanciaragnatele a molla cola soltanto', shot.form, 'ooze');
   eq('Il limonene evapora troppo piano: fili ancora bagnati a 100 µm', P.spray(P.mix('eps', 10, 'limonene', 40), 'spray', { strand: 100 }).state, 'wet');
   eq('L\'alginato 1% esce dal lanciaragnatele', P.flow(P.sprayPhase(P.mix('alginate', 1, 'water', 100)), 'shooterFull').rangeIdeal > 1.5, true);
+  // Getto del lanciaragnatele: un getto d'acqua da 0,51 mm si spezza dopo L/D ≈ 19,5·(√We·(1+3Oh))^0,85 (Grant e Middleman 1966)
+  { const m0 = P.mix('peo', 0, 'water', 100), ph = P.sprayPhase(m0), f = P.flow(ph, 'shooterFull'), b = P.jetBreakup(ph, 'water', 'shooterFull');
+    const D = 0.514e-3, We = 997 * f.v ** 2 * D / 0.072, Oh = 0.00089 / Math.sqrt(997 * 0.072 * D);
+    const LD = 19.5 * (Math.sqrt(We) * (1 + 3 * Oh)) ** 0.85;
+    check('Getto d\'acqua 21 G: lunghezza intera / Grant–Middleman', b.tNewt * f.v / D / LD, 1, 0.5);
+    eq('Acqua sola nel lanciaragnatele: il getto si rompe in gocce', P.spray(m0, 'shooterFull').form, 'jet-drops'); }
+  // Assottigliamento elasto-capillare senza evaporazione (aria satura): D = D₀·e^(−(t − t₀)/3λ) (Entov–Hinch)
+  { const ph = { ...P.phaseProps('peo', 'water', 0.004, 25), polyRho: 1210 };
+    const d = P.jetDrying(ph, 'water', 0.5e-3, 10, 0.1, { tStart: 0.02, lambda: 0.01, Tc: 25, rh: 1, ws: 0.8 });
+    check('Filo elastico: diametro dopo 80 ms con λ = 10 ms (µm)', d.dEnd * 1e6, 500 * Math.exp(-0.08 / 0.03), 0.15); }
+  const peo = P.mix('peo', 0.4, 'water', 100);
+  for (const id of ['shooterFull', 'shooterEmpty', 'shooterWide']) {
+    const r = P.spray(peo, id, { distance: 1.5 });
+    eq(`PEO 0,4% in acqua, ${P.DEVICES[id].name}: filo intero fino a 1,5 m`, r.form === 'strand' && r.reaches, true);
+  }
+  eq('PEO 0,4%: le catene sono elastiche (De ≥ 10)', P.spray(peo, 'shooterFull').breakup.De >= 10, true);
+  eq('PEO troppo diluito (0,05%): il getto non arriva intero', P.spray(P.mix('peo', 0.05, 'water', 100), 'shooterFull').form !== 'strand', true);
+  eq('Alginato 1% nel lanciaragnatele: poco elastico, si rompe in gocce', P.spray(P.mix('alginate', 1, 'water', 100), 'shooterFull').form, 'jet-drops');
+  eq('Con l\'acqua tutte le parti del lanciaragnatele resistono', P.SHOOTER_PARTS.every(x => P.MATERIALS[x.mat].water === 'A'), true);
 }
 
 console.log(fails ? `\n${fails} test FALLITI` : '\nTutti i test superati');

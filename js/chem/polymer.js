@@ -10,7 +10,9 @@
 //     sotto 1 il getto si rompe in gocce, tra 2 e 3,5 si formano fili con perline, sopra 3,5 fili continui;
 //   - asciugatura in volo: legge del d² con il numero di Sherwood di Ranz–Marshall e la temperatura di bulbo umido;
 //   - il filo diventa solido quando la sua Tg (equazione di Fox) supera la temperatura dell'aria;
-//   - flusso nell'ugello: Hagen–Poiseuille più l'energia cinetica del getto.
+//   - flusso nell'ugello: Hagen–Poiseuille più l'energia cinetica del getto;
+//   - getto del lanciaragnatele: instabilità di Rayleigh–Plateau (Eggers e Villermaux, Rep. Prog. Phys. 71, 2008)
+//     e assottigliamento elasto-capillare dei fili tra le perline (Entov e Hinch, JNNFM 72, 1997).
 // Sono modelli da manuale: danno l'ordine di grandezza giusto, non il valore esatto (vedi LIMITS).
 
 const RG = 8.314462618;   // J/(mol·K)
@@ -23,30 +25,31 @@ const AIR = { rho: 1.184, cp: 1006, nu: 1.56e-5, alpha: 2.2e-5 }; // aria a 25 �
 // p25 kPa = tensione di vapore, bp °C, Hvap kJ/mol, D cm²/s = diffusività del vapore in aria,
 // hsp = [δD, δP, δH] in MPa^½ (Hansen), Tg K del solvente vetroso (per l'equazione di Fox),
 // flash °C = punto di infiammabilità (vaso chiuso), lel % vol = limite inferiore di esplosività,
-// tlv ppm = limite di esposizione professionale (ACGIH TWA), ghs = indicazioni di pericolo CLP.
+// tlv ppm = limite di esposizione professionale (ACGIH TWA), ghs = indicazioni di pericolo CLP,
+// sigma mN/m = tensione superficiale.
 // Fonti: CRC Handbook; Yaws; Lugg, Anal. Chem. 40 (1968) 1072 per le diffusività; schede di sicurezza.
 export const SOLVENTS = {
   acetone: { name: 'Acetone', formula: 'C₃H₆O', M: 58.08, rho: 0.784, eta: 0.306, etaEa: 6.9, p25: 30.8, bp: 56.1, Hvap: 31.3, D: 0.124,
-    hsp: [15.5, 10.4, 7.0], Tg: 119, flash: -20, lel: 2.5, tlv: 250, ghs: ['H225', 'H319', 'H336'],
+    sigma: 23.0, hsp: [15.5, 10.4, 7.0], Tg: 119, flash: -20, lel: 2.5, tlv: 250, ghs: ['H225', 'H319', 'H336'],
     where: 'ferramenta o solvente per unghie "acetone puro"' },
   ethylAcetate: { name: 'Acetato di etile', formula: 'C₄H₈O₂', M: 88.11, rho: 0.894, eta: 0.423, etaEa: 7.9, p25: 12.6, bp: 77.1, Hvap: 35.6, D: 0.087,
-    hsp: [15.8, 5.3, 7.2], Tg: 126, flash: -4, lel: 2.0, tlv: 400, ghs: ['H225', 'H319', 'H336'],
+    sigma: 23.4, hsp: [15.8, 5.3, 7.2], Tg: 126, flash: -4, lel: 2.0, tlv: 400, ghs: ['H225', 'H319', 'H336'],
     where: 'ferramenta; è anche il solvente per unghie "senza acetone"' },
   mek: { name: 'Metiletilchetone (butanone)', formula: 'C₄H₈O', M: 72.11, rho: 0.800, eta: 0.405, etaEa: 7.6, p25: 12.1, bp: 79.6, Hvap: 34.8, D: 0.090,
-    hsp: [16.0, 9.0, 5.1], Tg: 124, flash: -9, lel: 1.4, tlv: 200, ghs: ['H225', 'H319', 'H336'],
+    sigma: 24.0, hsp: [16.0, 9.0, 5.1], Tg: 124, flash: -9, lel: 1.4, tlv: 200, ghs: ['H225', 'H319', 'H336'],
     where: 'ferramenta (diluente per colle e vernici)' },
   toluene: { name: 'Toluene', formula: 'C₇H₈', M: 92.14, rho: 0.862, eta: 0.560, etaEa: 8.9, p25: 3.79, bp: 110.6, Hvap: 38.0, D: 0.085,
-    hsp: [18.0, 1.4, 2.0], Tg: 117, flash: 4, lel: 1.1, tlv: 20, ghs: ['H225', 'H304', 'H315', 'H336', 'H361d', 'H373'],
+    sigma: 27.9, hsp: [18.0, 1.4, 2.0], Tg: 117, flash: 4, lel: 1.1, tlv: 20, ghs: ['H225', 'H304', 'H315', 'H336', 'H361d', 'H373'],
     where: 'sconsigliato: tossico per la riproduzione' },
   limonene: { name: 'd-Limonene (olio di agrumi)', formula: 'C₁₀H₁₆', M: 136.24, rho: 0.841, eta: 0.92, etaEa: 11, p25: 0.19, bp: 176, Hvap: 46.2, D: 0.060,
-    hsp: [17.2, 1.8, 4.3], Tg: 133, flash: 48, lel: 0.7, tlv: null, ghs: ['H226', 'H304', 'H315', 'H317', 'H410'],
+    sigma: 26.0, hsp: [17.2, 1.8, 4.3], Tg: 133, flash: 48, lel: 0.7, tlv: null, ghs: ['H226', 'H304', 'H315', 'H317', 'H410'],
     where: 'negozi di stampa 3D (scioglie l\'HIPS) o sgrassatori agli agrumi puri' },
   ethanol: { name: 'Etanolo (alcol)', formula: 'C₂H₅OH', M: 46.07, rho: 0.785, eta: 1.07, etaEa: 13.2, p25: 7.87, bp: 78.4, Hvap: 42.3, D: 0.118,
-    hsp: [15.8, 8.8, 19.4], Tg: 97, flash: 13, lel: 3.3, tlv: 1000, ghs: ['H225', 'H319'], where: 'alcol puro da supermercato' },
+    sigma: 22.0, hsp: [15.8, 8.8, 19.4], Tg: 97, flash: 13, lel: 3.3, tlv: 1000, ghs: ['H225', 'H319'], where: 'alcol puro da supermercato' },
   isopropanol: { name: 'Alcol isopropilico', formula: 'C₃H₇OH', M: 60.10, rho: 0.781, eta: 2.04, etaEa: 20.5, p25: 5.82, bp: 82.5, Hvap: 45.4, D: 0.101,
-    hsp: [15.8, 6.1, 16.4], Tg: 115, flash: 12, lel: 2.0, tlv: 200, ghs: ['H225', 'H319', 'H336'], where: 'negozi di elettronica' },
+    sigma: 20.9, hsp: [15.8, 6.1, 16.4], Tg: 115, flash: 12, lel: 2.0, tlv: 200, ghs: ['H225', 'H319', 'H336'], where: 'negozi di elettronica' },
   water: { name: 'Acqua', formula: 'H₂O', M: 18.015, rho: 0.997, eta: 0.890, etaEa: 16.3, p25: 3.17, bp: 100, Hvap: 44.0, D: 0.256,
-    hsp: [15.5, 16.0, 42.3], Tg: 136, flash: null, lel: null, tlv: null, ghs: [], where: 'rubinetto o distillata' },
+    sigma: 72.0, hsp: [15.5, 16.0, 42.3], Tg: 136, flash: null, lel: null, tlv: null, ghs: [], where: 'rubinetto o distillata' },
 };
 
 export const GHS = {
@@ -68,6 +71,9 @@ export const GHS = {
 // Mark–Houwink in toluene a 25 °C K = 0,011 mL/g, a = 0,725, nel solvente θ (cicloesano, 34,5 °C)
 // K = 0,082 mL/g, a = 0,5 (Polymer Handbook); Mₑ = 18 000 g/mol (Ferry), costante di Martin 0,35.
 // Alginato di sodio: solubile solo in acqua; [η] = 2,0·10⁻³·M^0,97 mL/g in NaCl 0,1 M (Smidsrød e Haug).
+// Ossido di polietilene (PEO, Polyox WSR-301, Mv ≈ 4·10⁶): solubile in acqua; [η] = 1,25·10⁻²·M^0,78 mL/g
+// in acqua a 25–30 °C (Polymer Handbook), Mₑ ≈ 2000 g/mol (Fetters et al., Macromolecules 27, 1994).
+// Non ha una Tg utile (−60 °C) ma cristallizza: il filo è solido sopra circa l'80% di polimero (solidWp).
 export const POLYMERS = {
   eps: { name: 'Polistirolo espanso (EPS)', short: 'polistirolo', formula: '(C₈H₈)ₙ', M: 250000, rho: 1.05, foamRho: 0.02, Tg: 373,
     hsp: [21.3, 5.8, 4.3], R0: 12.7, mh: { Ktheta: 0.082, atheta: 0.5, Kgood: 0.011, agood: 0.725 }, Me: 18000, kM: 0.35,
@@ -75,6 +81,9 @@ export const POLYMERS = {
   alginate: { name: 'Alginato di sodio', short: 'alginato', formula: '(C₆H₇NaO₆)ₙ', M: 300000, rho: 1.6, foamRho: 0.7, Tg: null,
     waterOnly: true, mh: { K: 0.002, a: 0.97 }, kM: 0.6, berryEntangled: 4,
     where: 'negozi di cucina molecolare (E401)' },
+  peo: { name: 'Ossido di polietilene (PEO 4 milioni)', short: 'PEO', formula: '(C₂H₄O)ₙ', M: 4000000, rho: 1.21, foamRho: 0.35, Tg: null,
+    waterOnly: true, solidWp: 0.8, mh: { K: 0.0125, a: 0.78 }, Me: 2000, kM: 0.3, berryEntangled: 4,
+    where: 'fornitori di prodotti chimici: "Polyox WSR-301" o "polietilenossido PEO 4.000.000" (è anche il dispersante per la carta fatta a mano)' },
 };
 
 // Materiali del lanciaragnatele e delle alternative: A = resiste, B = resistenza limitata
@@ -106,10 +115,10 @@ export const SHOOTER_PARTS = [
 // a cartuccia quasi vuota, sul pistone da 99 mm²), cannula 18 G, tubo in silicone 1×2, ugello 21 G.
 export const DEVICES = {
   spray: { name: 'Flacone spray a grilletto', dP: 300, path: [[0.3, 0.5], [2.5, 150]], nozzle: 0.3, burst: true },
-  shooterFull: { name: 'Lanciaragnatele, cartuccia piena', dP: 170, path: [[0.838, 12.7], [1.0, 90], [0.514, 10]], nozzle: 0.514, cartridgeMl: 3.2 },
-  shooterEmpty: { name: 'Lanciaragnatele, cartuccia quasi vuota', dP: 48, path: [[0.838, 12.7], [1.0, 90], [0.514, 10]], nozzle: 0.514, cartridgeMl: 3.2 },
+  shooterFull: { name: 'Lanciaragnatele, cartuccia piena', jet: true, dP: 170, path: [[0.838, 12.7], [1.0, 90], [0.514, 10]], nozzle: 0.514, cartridgeMl: 3.2 },
+  shooterEmpty: { name: 'Lanciaragnatele, cartuccia quasi vuota', jet: true, dP: 48, path: [[0.838, 12.7], [1.0, 90], [0.514, 10]], nozzle: 0.514, cartridgeMl: 3.2 },
   // Variante: ugello corto da 18 G al posto del 21 G e tubo più corto, stessa molla a cartuccia piena.
-  shooterWide: { name: 'Lanciaragnatele con ugello 18 G corto', dP: 170, path: [[0.838, 12.7], [1.0, 60], [0.838, 4]], nozzle: 0.838, cartridgeMl: 3.2 },
+  shooterWide: { name: 'Lanciaragnatele con ugello 18 G corto', jet: true, dP: 170, path: [[0.838, 12.7], [1.0, 60], [0.838, 4]], nozzle: 0.838, cartridgeMl: 3.2 },
 };
 
 const PLUME_SPEED = 3; // m/s, velocità tipica di un pennacchio di spruzzo dopo i primi 10–20 cm
@@ -122,6 +131,9 @@ export const LIMITS = [
   'Il getto è trattato come un tubo dritto con fluido che si assottiglia al taglio (Cross); l\'atomizzazione vera non è simulata.',
   'Il diametro dei fili è un dato in ingresso; nella realtà dipende da come il getto si stira.',
   'La gittata è quella ideale, senza la resistenza dell\'aria: i fili reali, leggeri, si fermano molto prima.',
+  'Nel lanciaragnatele il getto è uno solo, grosso quanto l\'ugello: la rottura in gocce e l\'assottigliamento dei fili tra le perline sono stime (fattore 2), con il tempo di Rouse come tempo di rilassamento.',
+  'La viscosità allungazionale del PEO nell\'imbocco dell\'ugello non è simulata: può frenare il getto più di quanto dice Hagen–Poiseuille.',
+  'Per il PEO l\'equazione di Martin sopravvaluta molto la viscosità oltre l\'1%: lì i numeri sono solo indicativi.',
 ];
 
 // ---------- Proprietà dei solventi in funzione della temperatura ----------
@@ -306,6 +318,49 @@ export function flammableAirVolume(solv, mL, Tc = 25) {
   return Vvap / (s.lel / 100);
 }
 
+// ---------- Il getto del lanciaragnatele ----------
+// Un getto liquido si rompe in gocce per l'instabilità di Rayleigh–Plateau: il disturbo più veloce cresce
+// con un tempo τ ≈ t_cap/0,343 + 6·t_visc (t_cap = √(ρR³/σ), t_visc = η₀R/σ) e il getto si spezza dopo
+// circa JET_GROWTH tempi τ. Se il fluido è elastico (De = λ/t_cap ≥ 1) le gocce restano unite da fili che
+// si assottigliano come R ∝ e^(−t/3λ) finché non arrivano a circa 1 µm: il getto resta intero più a lungo.
+const JET_GROWTH = 10;      // ln(R/δ₀): il disturbo iniziale è circa 1/20 000 del raggio
+const FILAMENT_END = 1e-6;  // m, raggio a cui un filo elastico si spezza
+export function jetBreakup(ph, solv, deviceId) {
+  const s = SOLVENTS[solv], d = DEVICES[deviceId];
+  const R = d.nozzle / 2000, sigma = s.sigma / 1000, rho = ph.rho * 1000;
+  const tCap = Math.sqrt(rho * R ** 3 / sigma);
+  const tVisc = ph.eta0 * R / sigma;
+  const tNewt = JET_GROWTH * (tCap / 0.343 + 6 * tVisc);
+  const De = ph.lambda / tCap;
+  const tElastic = De >= 1 ? 3 * ph.lambda * Math.log(R / FILAMENT_END) : 0;
+  return { R, tCap, tVisc, tNewt, De, tElastic, tBreak: tNewt + tElastic };
+}
+// Asciugatura del getto in volo: il filo perde solvente per evaporazione (cilindro, Sherwood di
+// Churchill–Bernstein semplificato) e, se è elastico, si assottiglia tra le perline dopo tStart.
+// Restituisce il tempo a cui diventa solido (o Infinity), il diametro e la frazione di polimero all'arrivo.
+export function jetDrying(ph, solv, D0, v, flight, { tStart = Infinity, lambda = 0, Tc = 25, rh = 0, ws = 0.9 } = {}) {
+  const s = SOLVENTS[solv];
+  const Dv = diffusivity(s, Tc), Ts = wetBulb(solv, Tc, rh);
+  const drho = vaporDensity(s, Ts, vaporPressure(s, Ts)) - rh * vaporDensity(s, Tc, vaporPressure(s, Tc));
+  let Ap = ph.phi, As = 1 - ph.phi;           // frazioni della sezione iniziale occupate da polimero e solvente
+  const rhoS = s.rho * 1000;
+  const wpOf = () => { const mp = Ap * ph.polyRho, ms = As * rhoS; return mp / (mp + ms || 1); };
+  const n = 3000, dt = flight / n;
+  let t = 0, solid = wpOf() >= ws ? 0 : Infinity;
+  for (let i = 0; i < n && solid === Infinity; i++) {
+    const D = D0 * Math.sqrt(Ap + As);
+    if (D < 2 * FILAMENT_END) break;
+    const Re = v * D / AIR.nu, Sc = AIR.nu / Dv;
+    const Sh = 0.3 + 0.62 * Math.sqrt(Re) * Math.cbrt(Sc);
+    const flux = drho > 0 ? Sh * Dv * drho / D : 0;                       // kg/(m²·s)
+    As = Math.max(0, As - 4 * D * flux / rhoS * dt / (D0 * D0));        // perdita di sezione / sezione iniziale
+    if (t >= tStart && lambda > 0) { const k = Math.exp(-2 * dt / (3 * lambda)); Ap *= k; As *= k; }
+    t += dt;
+    if (wpOf() >= ws) solid = t;
+  }
+  return { solid, dEnd: D0 * Math.sqrt(Ap + As), wpEnd: wpOf(), Ts };
+}
+
 // ---------- Esito complessivo ----------
 // Mette insieme bicchiere, getto e volo: cosa si vede quando si spruzza.
 export function spray(m, deviceId, { distance = 1.5, strand = 30, rh = 0.5 } = {}) {
@@ -313,7 +368,39 @@ export function spray(m, deviceId, { distance = 1.5, strand = 30, rh = 0.5 } = {
   const solv = m.solv;
   const f = flow(ph, deviceId);
   const p = POLYMERS[m.poly];
-  const res = { phase: ph, flow: f };
+  const dev = DEVICES[deviceId];
+  const res = { phase: ph, flow: f, jet: !!dev.jet };
+  const air = solv === 'water' ? rh : 0;
+  // il filo è solido quando la frazione di polimero supera la soglia di Fox (o di cristallizzazione)
+  const ws = p.solidWp ?? solidFraction(m.poly, solv, m.T);
+  res.solidAt = ws;
+  if (dev.jet) {
+    // lanciaragnatele: un getto unico, grosso quanto l'ugello
+    res.flight = distance / Math.max(0.5, f.v);
+    res.reaches = f.rangeIdeal >= distance;
+    res.strandD = dev.nozzle * 1000;
+    if (m.kind === 'none') { res.form = 'nothing'; res.dry = Infinity; res.state = 'wet'; return res; }
+    const b = jetBreakup(ph, solv, deviceId);
+    res.breakup = b;
+    res.form = b.tBreak >= res.flight ? 'strand' : b.De >= 1 && b.tBreak >= 0.25 * res.flight ? 'pieces' : 'jet-drops';
+    if (f.rangeIdeal < 0.2) res.form = 'ooze';
+    const vFly = Math.max(0.5, f.v);
+    const dr = jetDrying({ ...ph, polyRho: p.rho * 1000 }, solv, dev.nozzle / 1000, vFly, res.flight,
+      { tStart: b.De >= 1 ? b.tNewt : Infinity, lambda: ph.lambda, Tc: m.T, rh: air, ws: ws ?? 0.9 });
+    res.dEnd = dr.dEnd * 1e6;
+    res.wpEnd = dr.wpEnd;
+    res.surfaceT = dr.Ts;
+    if (isFinite(dr.solid)) res.dry = dr.solid;
+    else {
+      // dopo l'arrivo il filo (fermo sul bersaglio) finisce di asciugare con la legge del d²
+      const rest = dryingTime({ wp: dr.wpEnd, rho: ph.rho }, solv, Math.max(res.dEnd, 1), 0.05, m.T, { rh: air });
+      const w0 = dr.wpEnd, frac = ws ? Math.max(0, 1 - (w0 * (1 - ws)) / ((1 - w0) * ws)) : 1;
+      res.dry = res.flight + rest.t * frac;
+    }
+    res.state = res.dry <= res.flight ? 'dry' : res.dry <= 3 * res.flight ? 'tacky' : 'wet';
+    if (ws == null) res.state = 'wet';   // l'alginato non indurisce in aria: gelifica solo con il calcio
+    return res;
+  }
   if (m.kind === 'none') { res.form = 'nothing'; return res; }
   // fili o gocce
   if (p.Me) {
@@ -328,16 +415,14 @@ export function spray(m, deviceId, { distance = 1.5, strand = 30, rh = 0.5 } = {
   const vFly = Math.max(0.5, Math.min(f.v, PLUME_SPEED));
   res.flight = distance / vFly;
   res.reaches = f.rangeIdeal >= distance;
-  // il filo è solido quando la frazione di polimero supera la soglia di Fox
-  const dt = dryingTime(ph, solv, strand, vFly, m.T, { rh: solv === 'water' ? rh : 0 });
-  const ws = solidFraction(m.poly, solv, m.T);
-  res.solidAt = ws;
+  res.strandD = strand;
+  const dt = dryingTime(ph, solv, strand, vFly, m.T, { rh: air });
   // per diventare solido basta togliere il solvente fino alla frazione ws
   const fracToRemove = ws ? Math.max(0, 1 - (ph.wp * (1 - ws)) / ((1 - ph.wp) * ws)) : 1;
   res.dry = dt.t * fracToRemove;
   res.surfaceT = dt.Ts;
   res.state = res.dry < 0.5 * res.flight ? 'dry' : res.dry < 2 * res.flight ? 'tacky' : 'wet';
-  if (p.waterOnly) res.state = 'wet';   // l'alginato non indurisce in aria: gelifica solo con il calcio
+  if (ws == null) res.state = 'wet';   // l'alginato non indurisce in aria: gelifica solo con il calcio
   return res;
 }
 
@@ -349,6 +434,9 @@ export const FORM_TEXT = {
   beaded: 'Fili con perline: il getto si allunga ma qua e là si rompe in gocce.',
   fibers: 'Fili continui: il getto si stira in filamenti che non si spezzano.',
   'wet-threads': 'Fili umidi e gommosi, che si afflosciano: l\'acqua non evapora in volo.',
+  strand: 'Un filo unico e continuo dall\'ugello al bersaglio: le catene lunghe e elastiche tengono unito il getto, che si allunga senza spezzarsi.',
+  pieces: 'Il getto diventa una collana di perline unite da fili sottili, ma si spezza in pezzi prima del bersaglio.',
+  'jet-drops': 'Il getto si rompe in gocce dopo pochi centimetri (instabilità di Rayleigh–Plateau): il fluido non è abbastanza elastico per tenerlo unito.',
 };
 export const STATE_TEXT = {
   dry: 'arrivano già solidi: una ragnatela leggera che si appoggia e resta lì',

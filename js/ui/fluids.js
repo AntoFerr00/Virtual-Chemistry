@@ -7,6 +7,7 @@ import { h, $, fmt, sci } from './util.js';
 
 const PRESETS = [
   { name: 'Come nel video: polistirolo + acetone', poly: 'eps', grams: 5, solv: 'acetone', mL: 60, device: 'spray' },
+  { name: 'Da sparare: PEO 0,4% in acqua, nel lanciaragnatele', poly: 'peo', grams: 0.4, solv: 'water', mL: 100, device: 'shooterFull' },
   { name: 'Polistirolo + acetato di etile', poly: 'eps', grams: 10, solv: 'ethylAcetate', mL: 40, device: 'spray' },
   { name: 'Polistirolo + d-limonene (agrumi)', poly: 'eps', grams: 10, solv: 'limonene', mL: 40, device: 'spray' },
   { name: 'Polistirolo + alcol (non funziona)', poly: 'eps', grams: 5, solv: 'ethanol', mL: 60, device: 'spray' },
@@ -47,7 +48,8 @@ function render() {
         ...Object.entries(DEVICES).map(([k, d]) => h('option', { value: k }, d.name)))),
       h('div', { class: 'row' },
         field('Bersaglio (m)', h('input', { type: 'number', id: 'fl-dist', min: 0.2, max: 5, step: 0.1, oninput: e => set('distance', +e.target.value) })),
-        field('Diametro dei fili (µm)', h('input', { type: 'number', id: 'fl-strand', min: 5, max: 300, step: 5, oninput: e => set('strand', +e.target.value) }))),
+        h('div', { id: 'fl-strand-wrap' }, field('Diametro dei fili (µm)', h('input', { type: 'number', id: 'fl-strand', min: 5, max: 300, step: 5, oninput: e => set('strand', +e.target.value) })))),
+      h('div', { id: 'fl-jet-hint', class: 'hint' }, 'Il lanciaragnatele non nebulizza: spara un getto unico, grosso quanto l\'ugello.'),
       h('div', { id: 'fl-rh-wrap' }, field(h('span', {}, 'Umidità dell\'aria: ', h('b', { id: 'fl-rh-lbl' })), h('input', { type: 'range', id: 'fl-rh', min: 0, max: 95, step: 5, oninput: e => set('rh', +e.target.value) })))));
 
   const center = h('div', { class: 'col' },
@@ -59,7 +61,7 @@ function render() {
     h('div', { class: 'readouts' },
       readout('Distanza di Hansen', 'fr-red', 'RED'), readout('Polimero nel filo', 'fr-wp', '%'), readout('Viscosità a riposo', 'fr-eta', 'mPa·s')),
     h('div', { class: 'readouts' },
-      readout('Entanglement', 'fr-ne', 'nₑ'), readout('Filo solido dopo', 'fr-dry', 'in volo'), readout('Uscita dall\'ugello', 'fr-v', 'm/s')));
+      readout(h('span', { id: 'fr-ne-lbl' }, 'Entanglement'), 'fr-ne', h('span', { id: 'fr-ne-unit' }, 'nₑ')), readout('Filo solido dopo', 'fr-dry', 'in volo'), readout('Uscita dall\'ugello', 'fr-v', 'm/s')));
 
   const right = h('div', { class: 'col' },
     h('div', { class: 'panel', id: 'fl-verdict' }),
@@ -113,6 +115,8 @@ function recompute(remix) {
   $('#fl-t-lbl', root).textContent = `${s.T} °C`;
   $('#fl-rh-lbl', root).textContent = `${s.rh}%`;
   $('#fl-rh-wrap', root).style.display = s.solv === 'water' ? '' : 'none';
+  $('#fl-strand-wrap', root).style.display = DEVICES[s.device].jet ? 'none' : '';
+  $('#fl-jet-hint', root).style.display = DEVICES[s.device].jet ? '' : 'none';
   const p = POLYMERS[s.poly];
   $('#fl-foam', root).innerHTML = p.foamRho < 0.1
     ? `${fmt(s.grams, 1)} g di schiuma occupano circa <b>${fmt(m.foamMl, 0)} mL</b> (densità ${fmt(p.foamRho * 1000, 0)} kg/m³): un pezzo di ${cubeSide(m.foamMl)} cm di lato.`
@@ -132,10 +136,14 @@ function renderReadouts() {
   $('#fr-red', root).textContent = m.red ? fmt(m.red.RED, 2) : '—';
   $('#fr-wp', root).textContent = m.kind === 'none' ? '0' : fmt(ph.wp * 100, 1);
   $('#fr-eta', root).textContent = etaText(ph.eta0);
-  $('#fr-ne', root).textContent = m.kind === 'none' ? '—' : ph.ne != null ? fmt(ph.ne, 1) : `Be ${fmt(ph.Be, 1)}`;
-  $('#fr-dry', root).textContent = m.kind === 'none' || POLYMERS[m.poly].waterOnly ? 'mai' : !isFinite(res.dry) ? '∞' : res.dry < 0.1 ? fmt(res.dry * 1000, 0) + ' ms' : fmt(res.dry, 2) + ' s';
+  const jetEl = res.jet && res.breakup;
+  $('#fr-ne-lbl', root).textContent = jetEl ? 'Elasticità del getto' : 'Entanglement';
+  $('#fr-ne-unit', root).textContent = jetEl ? 'De = λ/t_cap' : 'nₑ';
+  $('#fr-ne', root).textContent = m.kind === 'none' ? '—' : jetEl ? fmt(res.breakup.De, res.breakup.De < 10 ? 1 : 0) : ph.ne != null ? fmt(ph.ne, 1) : `Be ${fmt(ph.Be, 1)}`;
+  $('#fr-dry', root).textContent = m.kind === 'none' || res.solidAt == null ? 'mai' : timeText(res.dry);
   $('#fr-v', root).textContent = fmt(res.flow.v, res.flow.v < 1 ? 2 : 1);
 }
+const timeText = t => !isFinite(t) ? '∞' : t < 0.1 ? fmt(t * 1000, 0) + ' ms' : t < 120 ? fmt(t, t < 10 ? 2 : 0) + ' s' : fmt(t / 60, 0) + ' min';
 const etaText = eta => { const mp = eta * 1000; return mp < 10 ? fmt(mp, 2) : mp < 1e4 ? fmt(mp, 0) : sci(mp, 1); };
 
 const KIND_TEXT = {
@@ -148,24 +156,38 @@ function renderVerdict() {
   const s = SOLVENTS[m.solv], el = $('#fl-verdict', root);
   const good = res.form === 'fibers' || res.form === 'beaded';
   const web = good && res.state === 'dry';
-  const badge = m.kind === 'none' || res.form === 'ooze' ? 'err' : web ? 'ok' : 'warn';
+  const strand = res.form === 'strand';
+  const badge = m.kind === 'none' || res.form === 'ooze' ? 'err' : web || (strand && res.reaches) ? 'ok' : 'warn';
   const head = m.kind === 'none' ? 'Niente ragnatela'
     : res.form === 'ooze' ? 'Il fluido cola, non parte'
+    : strand ? (res.state === 'dry' ? 'Filo di ragnatela, già asciutto' : res.state === 'tacky' ? 'Filo continuo e appiccicoso' : 'Filo continuo, arriva bagnato')
+    : res.form === 'pieces' ? 'Pezzi di filo con perline'
+    : res.form === 'jet-drops' ? 'Il getto si rompe in gocce'
     : web ? 'Ragnatela' : good ? 'Fili, ma non asciutti'
     : res.form === 'wet-threads' ? 'Getto gommoso, niente ragnatela in aria' : 'Niente fili';
   const ph = res.phase, p = POLYMERS[m.poly];
   const parts = [`<p>${KIND_TEXT[m.kind](s, m.red)}</p>`];
-  if (m.kind !== 'none') {
+  if (m.kind !== 'none' && res.jet && res.form !== 'ooze') {
+    const b = res.breakup;
+    parts.push(`<p>${FORM_TEXT[res.form]}</p>`);
+    parts.push(`<p>Il getto esce a ${fmt(res.flow.v, 1)} m/s e arriva al bersaglio in ${timeText(res.flight)}. Senza elasticità si spezzerebbe in gocce dopo circa ${timeText(b.tNewt)} (${fmt(b.tNewt * res.flow.v * 100, 0)} cm, instabilità di Rayleigh–Plateau).
+      ${b.De >= 1 ? `Le catene di ${p.short} hanno un tempo di rilassamento λ = ${timeText(ph.lambda)}, ${fmt(b.De, 0)} volte il tempo capillare: le gocce restano unite da fili che si assottigliano e il getto regge per circa <b>${timeText(b.tBreak)}</b>.`
+        : `Il tempo di rilassamento delle catene (${timeText(ph.lambda)}) è più corto del tempo capillare (${timeText(b.tCap)}): l'elasticità non basta a tenere unito il getto.`}</p>`);
+    if (res.solidAt == null) parts.push(`<p>In volo non indurisce: l'alginato gelifica solo a contatto con ioni Ca²⁺.</p>`);
+    else parts.push(`<p>Il filo parte grosso quanto l'ugello (${fmt(res.strandD, 0)} µm); tra le perline si assottiglia fino a circa <b>${fmt(res.dEnd, 0)} µm</b> all'arrivo.
+      ${res.state === 'dry' ? 'Così sottile asciuga già in volo.' : `I tratti sottili diventano solidi circa <b>${timeText(res.dry)}</b> dopo lo sparo; le perline, più grosse, restano bagnate più a lungo.`}
+      ${res.state !== 'dry' && m.solv === 'water' ? 'Bagnato, il filo è appiccicoso e si attacca dove tocca, come una bava che si stira.' : ''}</p>`);
+  } else if (m.kind !== 'none') {
     parts.push(`<p>${FORM_TEXT[res.form]} ${p.Me
-      ? `Nella parte che fila il polistirolo è il ${fmt(ph.phi * 100, 0)}% in volume: n<sub>e</sub> = φ·M<sub>w</sub>/M<sub>e</sub> = ${fmt(ph.ne, 1)} intrecci per catena (servono almeno 2 per i fili, 3,5 per i fili continui).`
+      ? `Nella parte che fila il ${p.short} è il ${fmt(ph.phi * 100, ph.phi < 0.01 ? 2 : 0)}% in volume: n<sub>e</sub> = φ·M<sub>w</sub>/M<sub>e</sub> = ${fmt(ph.ne, 1)} intrecci per catena (servono almeno 2 per i fili, 3,5 per i fili continui).`
       : `Il numero di Berry c·[η] = ${fmt(ph.Be, 1)} dice quanto le catene si sovrappongono.`}</p>`);
     if (res.form !== 'ooze' && res.form !== 'nothing') {
-      parts.push(`<p>In volo un filo da ${state.strand} µm ${p.waterOnly ? `non indurisce: l'alginato gelifica solo a contatto con ioni Ca²⁺, e l'acqua impiega ${fmt(res.dry, 1)} s a evaporare` : `diventa solido in <b>${res.dry < 0.1 ? fmt(res.dry * 1000, 0) + ' ms' : fmt(res.dry, 2) + ' s'}</b>, contro circa ${fmt(res.flight, 2)} s di volo: ${STATE_TEXT[res.state]}`}.
+      parts.push(`<p>In volo un filo da ${state.strand} µm ${res.solidAt == null ? `non indurisce: l'alginato gelifica solo a contatto con ioni Ca²⁺, e l'acqua impiega ${fmt(res.dry, 1)} s a evaporare` : `diventa solido in <b>${timeText(res.dry)}</b>, contro circa ${fmt(res.flight, 2)} s di volo: ${STATE_TEXT[res.state]}`}.
         ${res.surfaceT < m.T - 1 ? `Evaporando, il solvente raffredda il filo a circa ${fmt(res.surfaceT, 0)} °C.` : ''}
-        ${res.solidAt ? `Il filo è rigido quando il polistirolo supera il ${fmt(res.solidAt * 100, 0)}%: lì la sua T<sub>g</sub> (equazione di Fox) supera la temperatura dell'aria.` : ''}</p>`);
+        ${res.solidAt && p.Tg ? `Il filo è rigido quando il ${p.short} supera il ${fmt(res.solidAt * 100, 0)}%: lì la sua T<sub>g</sub> (equazione di Fox) supera la temperatura dell'aria.` : ''}</p>`);
     }
-    if (res.form === 'ooze') parts.push(`<p>Con ${DEVICES[state.device].name.toLowerCase()} esce a ${fmt(res.flow.v, 2)} m/s: la viscosità (${etaText(res.flow.etaNozzle)} mPa·s nell'ugello) assorbe quasi tutta la pressione di spinta.</p>`);
   }
+  if (m.kind !== 'none' && res.form === 'ooze') parts.push(`<p>Con ${DEVICES[state.device].name.toLowerCase()} esce a ${fmt(res.flow.v, 2)} m/s: la viscosità (${etaText(res.flow.etaNozzle)} mPa·s nell'ugello) assorbe quasi tutta la pressione di spinta.</p>`);
   el.innerHTML = `<h3>Cosa succede</h3><div class="eq-result" style="font-size:1.05rem"><span class="badge ${badge}">${head}</span></div><div class="small">${parts.join('')}</div>`;
 }
 
@@ -182,10 +204,12 @@ function renderPhases() {
 
 function renderShooter() {
   const ph = sprayPhase(m);
+  const JET = { strand: ['filo intero', 'ok'], pieces: ['pezzi', 'warn'], 'jet-drops': ['gocce', 'warn'], ooze: ['cola', 'err'], nothing: ['solo liquido', 'warn'] };
   const rows = ['shooterFull', 'shooterEmpty', 'shooterWide'].map(id => {
     const f = flow(ph, id);
     const ok = f.rangeIdeal >= state.distance;
-    return `<tr><td>${DEVICES[id].name.replace('Lanciaragnatele, ', '').replace('Lanciaragnatele ', '')}</td><td class="num">${fmt(f.v, f.v < 1 ? 2 : 1)}</td><td class="num">${fmt(f.mlPerS, f.mlPerS < 0.1 ? 3 : 2)}</td><td class="num">${f.rangeIdeal < 0.1 ? '0' : fmt(f.rangeIdeal, 1)}</td><td><span class="badge ${ok ? 'ok' : 'err'}">${ok ? 'sì' : 'no'}</span></td></tr>`;
+    const j = JET[spray(m, id, { distance: state.distance, rh: state.rh / 100 }).form] || ['—', 'warn'];
+    return `<tr><td>${DEVICES[id].name.replace('Lanciaragnatele, ', '').replace('Lanciaragnatele ', '')}</td><td class="num">${fmt(f.v, f.v < 1 ? 2 : 1)}</td><td class="num">${fmt(f.mlPerS, f.mlPerS < 0.1 ? 3 : 2)}</td><td class="num">${f.rangeIdeal < 0.1 ? '0' : fmt(f.rangeIdeal, 1)}</td><td><span class="badge ${ok ? 'ok' : 'err'}">${ok ? 'sì' : 'no'}</span></td><td><span class="badge ${j[1]}">${j[0]}</span></td></tr>`;
   }).join('');
   const comp = SHOOTER_PARTS.map(x => {
     const r = MATERIALS[x.mat][m.solv];
@@ -198,8 +222,8 @@ function renderShooter() {
     : `La molla della cartuccia spinge a ${DEVICES.shooterFull.dP} kPa, il flacone a ${DEVICES.spray.dP} kPa con un foro cortissimo. Per questo fluido servirebbe una pressione molto più alta, che le parti stampate non reggono.`;
   $('#fl-shooter', root).innerHTML = `<h3>Nel lanciaragnatele</h3>
     <div class="small" style="margin-bottom:6px">${verdict}</div>
-    <table class="data"><tr><th></th><th style="text-align:right">m/s</th><th style="text-align:right">mL/s</th><th style="text-align:right">gittata m</th><th>arriva?</th></tr>${rows}</table>
-    <div class="hint" style="margin:4px 0 8px">Gittata ideale a 45°, senza resistenza dell'aria. Molla ≈ 0,4 N/mm sul pistone da 99 mm²; percorso: cannula 18 G, tubo 1×2 da 90 mm, ugello 21 G.</div>
+    <table class="data"><tr><th></th><th style="text-align:right">m/s</th><th style="text-align:right">mL/s</th><th style="text-align:right">gittata m</th><th>arriva?</th><th>getto</th></tr>${rows}</table>
+    <div class="hint" style="margin:4px 0 8px">Gittata ideale a 45°, senza resistenza dell'aria; "getto" dice se a ${fmt(state.distance, 1)} m arriva un filo intero. Molla ≈ 0,4 N/mm sul pistone da 99 mm²; percorso: cannula 18 G, tubo 1×2 da 90 mm, ugello 21 G.</div>
     <table class="data"><tr><th>Parte</th><th>Materiale</th><th>${SOLVENTS[m.solv].name}</th><th></th></tr>${comp}</table>`;
 }
 const rating = r => `<span class="badge ${r === 'A' ? 'ok' : r === 'B' ? 'warn' : 'err'}">${r === 'A' ? 'resiste' : r === 'B' ? 'limitato' : 'non adatto'}</span>`;
@@ -215,6 +239,7 @@ function renderSafety() {
   }
   if (s.tlv) items.push(`Limite di esposizione ${s.tlv} ppm: usalo all'aperto o con la finestra aperta.`);
   if (m.solv !== 'water') items.push('Non spruzzarlo verso il viso o verso le persone: negli occhi brucia (nel video lo fanno, ma non è una buona idea).');
+  if (m.poly === 'peo') items.push('Il PEO non è tossico (si usa nei dentifrici e nelle compresse), ma il liquido versato rende il pavimento scivolosissimo: asciuga subito con un panno. Non respirare la polvere mentre la versi.');
   if (m.poly === 'eps') items.push('La ragnatela di polistirolo non si degrada: raccoglila e buttala nell\'indifferenziato, non lasciarla all\'aperto.');
   $('#fl-safety', root).innerHTML = `<h3>Sicurezza</h3>${ghs ? `<ul class="small" style="margin:0 0 6px 16px;padding:0">${ghs}</ul>` : '<div class="small">Nessuna indicazione di pericolo.</div>'}
     <div class="small">${items.map(x => `<p style="margin:4px 0">${x}</p>`).join('')}</div>`;
@@ -224,6 +249,14 @@ function renderRecipe() {
   const s = SOLVENTS[m.solv], p = POLYMERS[m.poly];
   let steps;
   if (m.kind === 'none') steps = [`${s.name} non scioglie il ${p.short}: scegli un altro solvente (la tabella dice quale, guardando la distanza di Hansen).`];
+  else if (m.poly === 'peo') steps = [
+    `Pesa ${fmt(state.grams, 2)} g di PEO in polvere (${p.where}).`,
+    'Bagna la polvere con un cucchiaino di alcol o di glicerina: così non fa grumi quando tocca l\'acqua.',
+    `Versala in ${fmt(state.mL, 0)} mL d'acqua mescolando piano con un cucchiaio. Niente frullatore: il taglio forte spezza le catene lunghe e il fluido perde l'elasticità.`,
+    'Lascia riposare una notte, girando ogni tanto: il PEO si scioglie lentamente e il liquido diventa limpido e filante.',
+    'Prova con le dita: aprendole, il liquido deve fare un filo lungo almeno 10 cm. Se non fila aggiungi PEO, se è troppo denso per il lanciaragnatele aggiungi acqua.',
+    'Riempi la cartuccia con una siringa senz\'ago, senza aria. Resiste per qualche settimana in frigo; quando non fila più, rifallo.',
+  ];
   else if (p.waterOnly) steps = [
     `Versa ${fmt(state.mL, 0)} mL di acqua tiepida e spolvera ${fmt(state.grams, 1)} g di alginato mescolando forte (frullatore a immersione): si formano grumi che si sciolgono in qualche ora.`,
     'Lascia riposare una notte: le bolle salgono e il liquido diventa limpido e denso.',
@@ -245,6 +278,7 @@ function modelHTML() {
     <p><b>Fili o gocce?</b> Numero di entanglement n<sub>e</sub> = φ·M<sub>w</sub>/M<sub>e</sub> (Shenoy 2005, nato per l'elettrofilatura): &lt; 1 gocce, 2–3,5 fili con perline, &gt; 3,5 fili continui.</p>
     <p><b>Asciuga in volo?</b> Legge del d² con Ranz–Marshall, alla temperatura di bulbo umido; il filo è solido quando la T<sub>g</sub> di Fox supera quella dell'aria.</p>
     <p><b>Esce dal lanciaragnatele?</b> Hagen–Poiseuille nei tratti in serie più l'energia cinetica del getto.</p>
+    <p><b>Il getto resta intero?</b> Il lanciaragnatele non nebulizza: spara un getto unico. Senza polimero si spezza in gocce per l'instabilità di Rayleigh–Plateau dopo circa 10·(t<sub>cap</sub>/0,343 + 6·t<sub>visc</sub>), con t<sub>cap</sub> = √(ρR³/σ). Se le catene sono elastiche (De = λ/t<sub>cap</sub> ≥ 1) le gocce restano unite da fili che si assottigliano come e<sup>−t/3λ</sup> (Entov–Hinch) e il getto regge altri 3λ·ln(R/1 µm). Mentre vola il filo perde solvente (cilindro in corrente d'aria).</p>
     <p><b>Limiti</b></p><ul style="margin:0 0 0 16px;padding:0">${LIMITS.map(x => `<li>${x}</li>`).join('')}</ul>`;
 }
 
@@ -275,7 +309,7 @@ function startMix() {
 }
 function startSpray() {
   if (!anim) startMix();
-  anim.sprayT = 0; anim.parts = []; anim.threads = 0;
+  anim.sprayT = 0; anim.parts = []; anim.threads = 0; anim.hitY = undefined; anim.hung = 0;
   clearDeposit();
 }
 function clearDeposit() { const r = canvas.getBoundingClientRect(); dctx.clearRect(0, 0, r.width, r.height); }
@@ -395,8 +429,9 @@ function drawSprayScene(g) {
 function colorOf(q) {
   if (res.form === 'nothing') return `rgba(200,220,240,${Math.max(0, 0.5 - q.age)})`;
   const f = Math.min(1, q.realAge / Math.max(1e-6, res.dry));
-  const a = POLYMERS[m.poly].waterOnly ? 0.55 : 0.45 + 0.5 * f;
-  const c = POLYMERS[m.poly].waterOnly ? [215, 205, 170] : [Math.round(150 + 105 * f), Math.round(190 + 65 * f), 250];
+  const cream = m.poly === 'alginate';
+  const a = cream ? 0.55 : (res.form === 'strand' || res.form === 'pieces' ? 0.7 : 0.45) + (res.form === 'strand' ? 0.3 : 0.5) * f;
+  const c = cream ? [215, 205, 170] : [Math.round(150 + 105 * f), Math.round(190 + 65 * f), 250];
   return `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 }
 
@@ -410,21 +445,21 @@ function stepSpray(dt) {
   const pxPerM = (g.wallX - g.nx) / state.distance;
   const vScreen = Math.min(1.6, Math.max(0.15, res.flow.v / 6)) * (g.wallX - g.nx) / 1.6 * (form === 'ooze' ? 0.05 : 1);
   if (anim.sprayT < burst && form !== 'nothing' || (form === 'nothing' && anim.sprayT < burst)) {
-    const spread = dev.burst ? 0.22 : 0.06;
+    const spread = dev.burst ? 0.22 : form === 'strand' ? 0.004 : 0.06;
     const perFrame = form === 'ooze' ? 1 : 6;
     for (let k = 0; k < perFrame; k++) {
-      if (Math.random() < 0.25 || form === 'droplets' || form === 'nothing' || form === 'few-threads') anim.threads++;
+      if (form === 'strand' ? anim.threads === 0 : form === 'pieces' ? Math.random() < 0.04 : Math.random() < 0.25 || form === 'droplets' || form === 'nothing' || form === 'few-threads' || form === 'jet-drops') anim.threads++;
       const ang = (Math.random() - 0.5) * spread * 2;
       const prev = [...anim.parts].reverse().find(x => x.thread === anim.threads && !x.stuck);
-      const linked = form === 'fibers' || form === 'beaded' || form === 'wet-threads' || (form === 'few-threads' && Math.random() < 0.3);
+      const linked = form === 'fibers' || form === 'beaded' || form === 'wet-threads' || form === 'strand' || form === 'pieces' || (form === 'few-threads' && Math.random() < 0.3);
       const q = { x: g.nx + 4, y: g.ny, vx: vScreen * Math.cos(ang), vy: vScreen * Math.sin(ang), age: 0, realAge: 0, thread: anim.threads,
-        prev: linked ? prev : null, w: form === 'wet-threads' ? 1.8 : 0.9,
-        dot: form === 'droplets' || form === 'nothing' || form === 'ooze' ? 1.6 : form === 'beaded' && Math.random() < 0.12 ? 1.8 : 0,
+        prev: linked ? prev : null, w: form === 'wet-threads' || form === 'strand' ? 1.8 : form === 'pieces' ? 1.4 : 0.9,
+        dot: form === 'droplets' || form === 'nothing' || form === 'ooze' || form === 'jet-drops' ? 1.6 : (form === 'beaded' || form === 'pieces' || form === 'strand') && Math.random() < 0.08 ? 2.2 : 0,
         wob: Math.random() * 6.28 };
       anim.parts.push(q);
     }
   }
-  const grav = (form === 'ooze' ? 120 : form === 'wet-threads' ? 70 : form === 'droplets' ? 50 : 12);
+  const grav = (form === 'ooze' ? 120 : form === 'wet-threads' ? 70 : form === 'droplets' || form === 'jet-drops' ? 50 : form === 'pieces' ? 30 : 12);
   for (const q of anim.parts) {
     if (q.stuck || q.dead) continue;
     q.age += dt; q.realAge += dt * realPerScreen;
@@ -435,7 +470,15 @@ function stepSpray(dt) {
     if (form === 'nothing' && q.age > 0.6) q.dead = true;
     // i fili asciutti si ammucchiano in un batuffolo davanti al bersaglio, le gocce si spiaccicano sulla parete
     const pile = (form === 'fibers' || form === 'beaded') && res.state !== 'wet' ? 46 : form === 'wet-threads' ? 10 : 0;
-    if (q.x >= g.wallX - 1 - (q.pile ??= pile * Math.random() ** 2)) { stick(q); }
+    if (q.x >= g.wallX - 1 - (q.pile ??= pile * Math.random() ** 2)) {
+      // il filo bagnato si incolla nel punto d'impatto e il resto, arrivando, pende lungo il bersaglio
+      if (form === 'strand' || form === 'pieces') {
+        anim.hitY ??= q.y;
+        anim.hung = Math.min(g.H * 0.3, (anim.hung || 0) + (res.state === 'dry' ? 0.12 : 0.45));
+        q.x = g.wallX - 2 - Math.sin(anim.hung * 0.15) * 3; q.y = Math.min(g.H - 8, anim.hitY + anim.hung);
+      }
+      stick(q);
+    }
     else if (q.y > g.H - 8) { q.y = g.H - 8; stick(q); }
   }
   anim.parts = anim.parts.filter(q => !q.dead && (!q.stuck || q.age < 0.05));
