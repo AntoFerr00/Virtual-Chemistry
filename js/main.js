@@ -6,6 +6,7 @@ const modules = {
   molecules: () => import('./ui/molecules.js'),
   periodic: () => import('./ui/periodic.js'),
   calc: () => import('./ui/calc.js'),
+  fluids: () => import('./ui/fluids.js'),
 };
 const loaded = {};
 

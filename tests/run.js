@@ -5,6 +5,7 @@ import { balance } from '../js/chem/balancer.js';
 import { massOf } from '../js/chem/formula.js';
 import { configString, BY_SYMBOL } from '../js/chem/elements.js';
 import { parseSmiles } from '../js/chem/molecule.js';
+import * as P from '../js/chem/polymer.js';
 
 let fails = 0;
 function check(label, got, want, tol) {
@@ -201,5 +202,61 @@ eq('Caffeina formula', Object.entries(parseSmiles('CN1C=NC2=C1C(=O)N(C(=O)N2C)C'
 eq('Benzene: valenze', parseSmiles('c1ccccc1').atoms.every((a, i, arr) => true), true);
 check('CO2 apolare', parseSmiles('O=C=O').dipole().mag, 0, 0.1);
 check('XeF4 apolare', parseSmiles('F[Xe](F)(F)F').dipole().mag, 0, 0.15);
+// ===== Blocco 5: fluido ragnatela (soluzioni di polimeri) =====
+console.log('--- Fluido ragnatela ---');
+{
+  const red = s => P.hansenRED('eps', s).RED;
+  check('Hansen: acetone al limite per il polistirolo (RED ≈ 1)', red('acetone'), 1.005, 0.005);
+  check('Hansen: toluene buon solvente (RED 0,65)', red('toluene'), 0.650, 0.005);
+  eq('Il polistirolo si scioglie in acetato di etile, MEK, toluene, limonene', ['ethylAcetate', 'mek', 'toluene', 'limonene'].every(s => P.behavior('eps', s) === 'solution'), true);
+  eq('Nell\'acetone diventa una pasta (gel)', P.behavior('eps', 'acetone'), 'gel');
+  eq('In alcol e acqua non si scioglie', ['ethanol', 'isopropanol', 'water'].every(s => P.behavior('eps', s) === 'none'), true);
+  eq('L\'alginato si scioglie solo in acqua', P.behavior('alginate', 'water') === 'solution' && P.behavior('alginate', 'acetone') === 'none', true);
+  check('[η] PS 250 kg/mol in toluene = 0,011·M^0,725 (mL/g)', P.intrinsicViscosity('eps', 'toluene'), 0.011 * 250000 ** 0.725, 0.2);
+  check('[η] nel solvente θ (acetone) = 0,082·M^0,5 (mL/g)', P.intrinsicViscosity('eps', 'acetone'), 0.082 * 500, 0.5);
+  check('Concentrazione di sovrapposizione c* in toluene (%)', 100 / P.intrinsicViscosity('eps', 'toluene'), 1.11, 0.05);
+  { const ph = P.phaseProps('eps', 'toluene', 0.2, 25);
+    check('Entanglement: nₑ = φ·Mw/Mₑ (Shenoy)', ph.ne / ph.phi, 250000 / 18000, 1e-9);
+    check('Frazione in volume da quella in massa (20% PS in toluene)', ph.phi, (0.2 / 1.05) / (0.2 / 1.05 + 0.8 / 0.862), 1e-9); }
+  check('Tensione di vapore acetone 25 °C (kPa)', P.vaporPressure('acetone', 25), 30.8, 0.01);
+  check('Tensione di vapore acqua al punto di ebollizione (kPa)', P.vaporPressure('water', 100), 101.325, 0.01);
+  check('Bulbo umido dell\'acqua a 25 °C in aria secca (≈ 8 °C)', P.wetBulb('water', 25, 0), 8, 1.5);
+  // Goccia d'acqua da 50 µm ferma in aria secca a 20 °C: evapora in circa 1,5–2 s (Hinds, Aerosol Technology)
+  check('Goccia d\'acqua 50 µm, 20 °C, aria secca: evaporazione (s)', P.dryingTime(P.phaseProps('eps', 'water', 0, 20), 'water', 50, 0, 20, { rh: 0 }).t, 1.7, 0.4);
+  check('Fox: filo di PS rigido sopra l\'88% di polimero (acetone, 25 °C)', P.solidFraction('eps', 'acetone', 25), 0.88, 0.01);
+  check('Vapore di 3,2 mL di acetone: aria resa infiammabile (L)', P.flammableAirVolume('acetone', 3.2), 42.3, 0.5);
+  // Hagen–Poiseuille: un fluido da 1 Pa·s spinto a 170 kPa nel percorso del lanciaragnatele (calcolo a mano: 14 µL/s)
+  { const ph = { eta0: 1, etaS: 1, lambda: 0, rho: 1 };
+    const Rsum = [[0.838, 12.7], [1.0, 90], [0.514, 10]].reduce((a, [d, l]) => a + 8 * 1 * (l / 1000) / (Math.PI * (d / 2000) ** 4), 0);
+    check('Hagen–Poiseuille nel lanciaragnatele (µL/s)', P.flow(ph, 'shooterFull').Q * 1e9, 170e3 / Rsum * 1e9, 0.2); }
+  // Il caso del video: polistirolo nell'acetone dal flacone spray → ragnatela asciutta
+  const vid = P.spray(P.mix('eps', 5, 'acetone', 60), 'spray', { distance: 1.5, strand: 30 });
+  eq('Video: fili continui', vid.form, 'fibers');
+  eq('Video: arrivano già solidi', vid.state, 'dry');
+  const shot = P.spray(P.mix('eps', 5, 'acetone', 60), 'shooterFull', { distance: 1.5, strand: 30 });
+  eq('Lo stesso fluido nel lanciaragnatele a molla cola soltanto', shot.form, 'ooze');
+  eq('Il limonene evapora troppo piano: fili ancora bagnati a 100 µm', P.spray(P.mix('eps', 10, 'limonene', 40), 'spray', { strand: 100 }).state, 'wet');
+  eq('L\'alginato 1% esce dal lanciaragnatele', P.flow(P.sprayPhase(P.mix('alginate', 1, 'water', 100)), 'shooterFull').rangeIdeal > 1.5, true);
+  // Getto del lanciaragnatele: un getto d'acqua da 0,51 mm si spezza dopo L/D ≈ 19,5·(√We·(1+3Oh))^0,85 (Grant e Middleman 1966)
+  { const m0 = P.mix('peo', 0, 'water', 100), ph = P.sprayPhase(m0), f = P.flow(ph, 'shooterFull'), b = P.jetBreakup(ph, 'water', 'shooterFull');
+    const D = 0.514e-3, We = 997 * f.v ** 2 * D / 0.072, Oh = 0.00089 / Math.sqrt(997 * 0.072 * D);
+    const LD = 19.5 * (Math.sqrt(We) * (1 + 3 * Oh)) ** 0.85;
+    check('Getto d\'acqua 21 G: lunghezza intera / Grant–Middleman', b.tNewt * f.v / D / LD, 1, 0.5);
+    eq('Acqua sola nel lanciaragnatele: il getto si rompe in gocce', P.spray(m0, 'shooterFull').form, 'jet-drops'); }
+  // Assottigliamento elasto-capillare senza evaporazione (aria satura): D = D₀·e^(−(t − t₀)/3λ) (Entov–Hinch)
+  { const ph = { ...P.phaseProps('peo', 'water', 0.004, 25), polyRho: 1210 };
+    const d = P.jetDrying(ph, 'water', 0.5e-3, 10, 0.1, { tStart: 0.02, lambda: 0.01, Tc: 25, rh: 1, ws: 0.8 });
+    check('Filo elastico: diametro dopo 80 ms con λ = 10 ms (µm)', d.dEnd * 1e6, 500 * Math.exp(-0.08 / 0.03), 0.15); }
+  const peo = P.mix('peo', 0.4, 'water', 100);
+  for (const id of ['shooterFull', 'shooterEmpty', 'shooterWide']) {
+    const r = P.spray(peo, id, { distance: 1.5 });
+    eq(`PEO 0,4% in acqua, ${P.DEVICES[id].name}: filo intero fino a 1,5 m`, r.form === 'strand' && r.reaches, true);
+  }
+  eq('PEO 0,4%: le catene sono elastiche (De ≥ 10)', P.spray(peo, 'shooterFull').breakup.De >= 10, true);
+  eq('PEO troppo diluito (0,05%): il getto non arriva intero', P.spray(P.mix('peo', 0.05, 'water', 100), 'shooterFull').form !== 'strand', true);
+  eq('Alginato 1% nel lanciaragnatele: poco elastico, si rompe in gocce', P.spray(P.mix('alginate', 1, 'water', 100), 'shooterFull').form, 'jet-drops');
+  eq('Con l\'acqua tutte le parti del lanciaragnatele resistono', P.SHOOTER_PARTS.every(x => P.MATERIALS[x.mat].water === 'A'), true);
+}
+
 console.log(fails ? `\n${fails} test FALLITI` : '\nTutti i test superati');
 process.exit(fails ? 1 : 0);
